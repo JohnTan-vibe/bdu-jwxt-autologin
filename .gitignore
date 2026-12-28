@@ -1,0 +1,28 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+**/build/
+local.properties
+
+# Keystores & signing secrets (never commit)
+*.keystore
+*.jks
+*.p12
+*.pepk
+
+# Compiled packages
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE
+*.iml
+.idea/
+.DS_Store
+
+# Generated mock TLS certs & local Python/Node caches
+tools/mock-jwxt-server/certs/
+__pycache__/
+*.pyc
+node_modules/

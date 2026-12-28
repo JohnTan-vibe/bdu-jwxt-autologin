@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ themed icon monochrome silhouette (two staggered pass cards + express arrow cutout) -->
+    <!-- Layer 1 rear card outline -->
+    <path
+        android:fillColor="#000000"
+        android:pathData="M35,33 L64,33 A4,4 0 0,1 68,37 L68,39 L40,39 A6,6 0 0,0 34,45 L34,62 L35,62 A4,4 0 0,1 31,58 L31,37 A4,4 0 0,1 35,33 Z" />
+
+    <!-- Layer 2 front pass card with arrow cutout (evenOdd fillType keeps arrow transparent) -->
+    <path
+        android:fillColor="#000000"
+        android:fillType="evenOdd"
+        android:pathData="M40,41 L73,41 A4,4 0 0,1 77,45 L77,70 A4,4 0 0,1 73,74 L40,74 A4,4 0 0,1 36,70 L36,45 A4,4 0 0,1 40,41 Z
+                          M44.5,58.5 A3,3 0 1,0 44.51,58.5 Z
+                          M47,60 L61,60 L57.4,56.5 A1.6,1.6 0 1,1 59.6,54.2 L67.3,61.5 L59.6,68.8 A1.6,1.6 0 1,1 57.4,66.5 L61,63 L47,63 Z" />
+</vector>

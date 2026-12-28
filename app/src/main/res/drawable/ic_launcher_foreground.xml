@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- All artwork sits inside radius 31dp around (54,54), safely within the 66dp adaptive mask zone -->
+
+    <!-- Grounded contact shadow beneath the Layer 2 pass -->
+    <path
+        android:fillColor="#0A2030"
+        android:fillAlpha="0.42"
+        android:pathData="M41.5,43.5 L74.5,43.5 A4,4 0 0,1 78.5,47.5 L78.5,72 A4,4 0 0,1 74.5,76 L41.5,76 A4,4 0 0,1 37.5,72 L37.5,47.5 A4,4 0 0,1 41.5,43.5 Z" />
+
+    <!-- Layer 1 card (Campus Gateway Auth) offset up-left -->
+    <path
+        android:fillColor="#7EBEE8"
+        android:pathData="M35,33 L64,33 A4,4 0 0,1 68,37 L68,58 A4,4 0 0,1 64,62 L35,62 A4,4 0 0,1 31,58 L31,37 A4,4 0 0,1 35,33 Z" />
+
+    <!-- Subtle credential bar on Layer 1 card -->
+    <path
+        android:fillColor="#1B4D6E"
+        android:fillAlpha="0.28"
+        android:pathData="M35.5,37.2 h16 a1.3,1.3 0 0,1 0,2.6 h-16 a1.3,1.3 0 0,1 0,-2.6 Z" />
+
+    <!-- Layer 2 card (Academic Express Pass) in Warm Paper Stone -->
+    <path
+        android:fillColor="#F7F6F2"
+        android:pathData="M40,41 L73,41 A4,4 0 0,1 77,45 L77,70 A4,4 0 0,1 73,74 L40,74 A4,4 0 0,1 36,70 L36,45 A4,4 0 0,1 40,41 Z" />
+
+    <!-- Prussian header bar across Layer 2 pass (y = 41..50, vertical center 45.5) -->
+    <path
+        android:fillColor="#1B4D6E"
+        android:pathData="M40,41 L73,41 A4,4 0 0,1 77,45 L77,50 L36,50 L36,45 A4,4 0 0,1 40,41 Z" />
+
+    <!-- Subtle outer rim separating Warm Paper Stone from background -->
+    <path
+        android:strokeColor="#C5C1B8"
+        android:strokeWidth="0.6"
+        android:pathData="M40,41 L73,41 A4,4 0 0,1 77,45 L77,70 A4,4 0 0,1 73,74 L40,74 A4,4 0 0,1 36,70 L36,45 A4,4 0 0,1 40,41 Z" />
+
+    <!-- Two layer indicator dots vertically centered at y = 45.5 -->
+    <path
+        android:fillColor="#8CC8EE"
+        android:pathData="M41.5,43.9 A1.6,1.6 0 1,1 41.49,43.9 Z" />
+    <path
+        android:fillColor="#F4B860"
+        android:pathData="M46.8,43.9 A1.6,1.6 0 1,1 46.79,43.9 Z" />
+
+    <!-- Warm amber active-step diamond vertically centered at (70.5, 45.5) inside header -->
+    <path
+        android:fillColor="#F4B860"
+        android:pathData="M70.5,43.3 L72.7,45.5 L70.5,47.7 L68.3,45.5 Z" />
+
+    <!-- Express key / pass-through arrow motif inside the pass (vertical center y = 62) -->
+    <path
+        android:strokeColor="#1B4D6E"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M45.5,62 L65.5,62" />
+    <path
+        android:strokeColor="#1B4D6E"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M59,55.2 L66,62 L59,68.8" />
+
+    <!-- Keyhole anchor ring on arrow tail -->
+    <path
+        android:fillColor="#1B4D6E"
+        android:pathData="M45.5,58.6 A3.4,3.4 0 1,1 45.49,58.6 Z" />
+    <path
+        android:fillColor="#F7F6F2"
+        android:pathData="M45.5,60.7 A1.3,1.3 0 1,1 45.49,60.7 Z" />
+</vector>

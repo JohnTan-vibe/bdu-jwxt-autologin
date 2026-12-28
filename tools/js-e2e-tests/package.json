@@ -1,0 +1,10 @@
+{
+  "name": "jwxt-express-js-e2e-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-dependency Chromium CDP E2E test suite for Jwxt Express autologin.js",
+  "scripts": {
+    "test": "node run-e2e.mjs"
+  }
+}
