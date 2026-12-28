@@ -10,7 +10,7 @@ import java.util.UUID
  * Uses built-in `org.json` with zero external serialization dependencies.
  */
 object ConfigCodec {
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
 
     private const val KEY_VERSION = "version"
     private const val KEY_ENTRY_URL = "entryUrl"
@@ -61,10 +61,16 @@ object ConfigCodec {
 
         return try {
             val root = JSONObject(rawJson)
+            val schemaVersion = root.optInt(KEY_VERSION, 1)
             val rawUrl = root.safeString(KEY_ENTRY_URL, "")
             val normalizedUrl = AppConfig.normalizeEntryUrl(rawUrl) ?: ""
             val autoLoginEnabled = root.safeBoolean(KEY_AUTO_LOGIN_ENABLED, true)
-            val autoEnterTarget = root.safeString(KEY_AUTO_ENTER_TARGET, "").trim()
+            val rawAutoEnterTarget = root.safeString(KEY_AUTO_ENTER_TARGET, "").trim()
+            val autoEnterTarget = if (schemaVersion < 2 && rawAutoEnterTarget.isEmpty()) {
+                AppConfig.DEFAULT_AUTO_ENTER_TARGET
+            } else {
+                rawAutoEnterTarget
+            }
             val autoDismissPopups = root.safeBoolean(KEY_AUTO_DISMISS_POPUPS, true)
 
             val groups = mutableListOf<PasswordGroup>()

@@ -114,30 +114,37 @@ fun DiagnosticsBottomSheet(
 
             StatusSummaryBanner(status = uiState.status)
 
-            if (uiState.autoEnterTarget.isNotBlank() || uiState.popupDismissCount > 0) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(colorScheme.surfaceContainer, JwxtCornerShapes.container)
-                        .padding(horizontal = spacing.lg, vertical = spacing.md),
-                    verticalArrangement = Arrangement.spacedBy(spacing.xs),
-                ) {
-                    if (uiState.autoEnterTarget.isNotBlank()) {
-                        Text(
-                            text = "自动进入目标：${uiState.autoEnterTarget}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (uiState.popupDismissCount > 0) {
-                        Text(
-                            text = "本次会话已自动关闭 ${uiState.popupDismissCount} 次干扰弹窗",
-                            style = MaterialTheme.typography.bodySmall.tabular(),
-                            color = MaterialTheme.semanticColors.success,
-                        )
-                    }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colorScheme.surfaceContainer, JwxtCornerShapes.container)
+                    .padding(horizontal = spacing.lg, vertical = spacing.md),
+                verticalArrangement = Arrangement.spacedBy(spacing.xs),
+            ) {
+                val autoEnterLabel = when {
+                    uiState.autoEnterTarget.isBlank() -> "自动进入目标：未设置"
+                    uiState.autoEnterClaimed -> "自动进入目标：${uiState.autoEnterTarget}（已触发进入）"
+                    uiState.autoEnterPending -> "自动进入目标：${uiState.autoEnterTarget}（等待页面匹配卡片）"
+                    else -> "自动进入目标：${uiState.autoEnterTarget}（未启用）"
+                }
+                val autoEnterColor = when {
+                    uiState.autoEnterClaimed -> MaterialTheme.semanticColors.success
+                    uiState.autoEnterPending -> colorScheme.tertiary
+                    else -> colorScheme.onSurfaceVariant
+                }
+                Text(
+                    text = autoEnterLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = autoEnterColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (uiState.popupDismissCount > 0) {
+                    Text(
+                        text = "本次会话已自动关闭 ${uiState.popupDismissCount} 次干扰弹窗",
+                        style = MaterialTheme.typography.bodySmall.tabular(),
+                        color = MaterialTheme.semanticColors.success,
+                    )
                 }
             }
 

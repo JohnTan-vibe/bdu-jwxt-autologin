@@ -34,6 +34,8 @@ data class MainScreenUiState(
     val loadError: WebLoadError? = null,
     val showDiagnostics: Boolean = false,
     val autoEnterTarget: String = "",
+    val autoEnterPending: Boolean = false,
+    val autoEnterClaimed: Boolean = false,
     val popupDismissCount: Int = 0,
 )
 

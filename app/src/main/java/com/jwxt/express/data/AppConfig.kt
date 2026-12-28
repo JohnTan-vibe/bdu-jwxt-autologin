@@ -10,7 +10,7 @@ data class AppConfig(
     val entryUrl: String = "",
     val autoLoginEnabled: Boolean = true,
     val passwordGroups: List<PasswordGroup> = emptyList(),
-    val autoEnterTarget: String = "",
+    val autoEnterTarget: String = DEFAULT_AUTO_ENTER_TARGET,
     val autoDismissPopups: Boolean = true,
 ) {
     /**
@@ -20,6 +20,7 @@ data class AppConfig(
         entryUrl.isNotBlank() && isAllowedWebUrl(entryUrl) && passwordGroups.isNotEmpty()
 
     companion object {
+        const val DEFAULT_AUTO_ENTER_TARGET = "新教务系统-师生端"
         private val SCHEME_PREFIX_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$")
         private val ALLOWED_SCHEMES = setOf("http", "https")
         private val KNOWN_NON_WEB_SCHEMES = setOf(

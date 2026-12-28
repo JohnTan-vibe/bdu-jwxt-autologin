@@ -668,20 +668,15 @@ async function main() {
         try {
           await page.setCookie('jwxt_l1', 'ok', `${BASE_HTTP}/`);
           await page.goto(`${BASE_HTTP}/webvpn?popup=${variant}`);
-          if (variant === 'delayed') {
-            // Delayed popup triggers before dashboard card is added or alongside it; verify popup dismissed.
-            await page.waitFor('!!document.getElementById("qr-modal")', { timeoutMs: 3000 });
-            await sleep(450);
-          } else {
-            await sleep(450);
-          }
-          // Check stubborn / immediate modal dismissal on a non-redirecting page too.
-          if (variant !== 'delayed') {
-            await page.waitFor('location.pathname === "/home" || location.pathname === "/webvpn/jwxt"', { timeoutMs: 8000 });
-          }
+          await page.waitFor('location.pathname === "/home" || location.pathname === "/webvpn/jwxt"', { timeoutMs: 8000 });
           assert.ok(
             currentCoord.popupDismissCount >= 1,
             `Expected popupDismissCount >= 1 for variant=${variant}, got ${currentCoord.popupDismissCount}`
+          );
+          assert.equal(
+            currentCoord.autoEnterClaimed,
+            true,
+            `Expected autoEnterClaimed === true for variant=${variant}`
           );
         } finally {
           await page.close();
@@ -799,6 +794,50 @@ async function main() {
         assert.equal(currentCoord.autoEnterClaimed, true);
         const stats = await getMockStats();
         assert.equal(stats.counts.webvpn_l1_post, 1);
+        assert.equal(stats.counts.webvpn_jwxt_get, 1);
+      } finally {
+        await page.close();
+      }
+    });
+
+    // 23. Nested Wengine div card where only inner panel listens to click & calls window.open('/webvpn/jwxt', '_blank')
+    await runTest('23. Nested Wengine div card click bubbles to inner listener and intercepts window.open', async () => {
+      currentCoord = new CoordinatorSim({
+        entryUrl: `${BASE_HTTP}/webvpn?mode=wengine_div`,
+        autoEnterTarget: '新教务系统-师生端',
+        autoDismissPopups: true,
+        passwordGroups: twoLayerGroups(),
+      });
+      const page = await browser.newPage({ initScript: bridgeInitScript, onLoadScript: wrappedAutoLoginJs });
+      try {
+        await page.setCookie('jwxt_l1', 'ok', `${BASE_HTTP}/`);
+        await page.setCookie('jwxt_l2', 'ok', `${BASE_HTTP}/`);
+        await page.goto(`${BASE_HTTP}/webvpn?mode=wengine_div`);
+        await page.waitFor('location.pathname === "/home" && !!document.getElementById("home-banner")', { timeoutMs: 8000 });
+        assert.equal(currentCoord.autoEnterClaimed, true);
+        const stats = await getMockStats();
+        assert.equal(stats.counts.webvpn_jwxt_get, 1);
+      } finally {
+        await page.close();
+      }
+    });
+
+    // 24. Delayed async card with full-width dash (－) falls back to same-origin data-url and ignores raw IP decoy
+    await runTest('24. Delayed full-width dash card uses same-origin data-url fallback and skips raw IP', async () => {
+      currentCoord = new CoordinatorSim({
+        entryUrl: `${BASE_HTTP}/webvpn?mode=delayed_data_url`,
+        autoEnterTarget: '新教务系统-师生端',
+        autoDismissPopups: true,
+        passwordGroups: twoLayerGroups(),
+      });
+      const page = await browser.newPage({ initScript: bridgeInitScript, onLoadScript: wrappedAutoLoginJs });
+      try {
+        await page.setCookie('jwxt_l1', 'ok', `${BASE_HTTP}/`);
+        await page.setCookie('jwxt_l2', 'ok', `${BASE_HTTP}/`);
+        await page.goto(`${BASE_HTTP}/webvpn?mode=delayed_data_url`);
+        await page.waitFor('location.pathname === "/home" && !!document.getElementById("home-banner")', { timeoutMs: 8000 });
+        assert.equal(currentCoord.autoEnterClaimed, true);
+        const stats = await getMockStats();
         assert.equal(stats.counts.webvpn_jwxt_get, 1);
       } finally {
         await page.close();

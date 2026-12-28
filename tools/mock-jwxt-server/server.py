@@ -1174,6 +1174,7 @@ class MockJwxtHandler(BaseHTTPRequestHandler):
 
     def _serve_webvpn_dashboard(self, qs: dict[str, list[str]]) -> None:
         popup = (qs.get("popup") or [""])[0]
+        mode = (qs.get("mode") or [""])[0]
         body_cls = ""
         popup_html = ""
         cards_style = ""
@@ -1263,24 +1264,67 @@ class MockJwxtHandler(BaseHTTPRequestHandler):
             </div>
             """
 
+        if mode == "wengine_div":
+            cards_html = """
+            <div id="vpn-cards">
+              <div class="block-group__item" id="jwxt-outer">
+                <div class="vpn-content-block-panel" id="jwxt-inner" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;margin-bottom:10px;cursor:pointer;">
+                  <div class="vpn-content-block-panel__content">
+                    <p class="vpn-content-block-panel__title" style="margin:0;font-weight:600;">新教务系统-师生端</p>
+                    <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.142</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <script>
+              document.getElementById('jwxt-inner').addEventListener('click', function () {
+                window.open('/webvpn/jwxt', '_blank');
+              });
+            </script>
+            """
+        elif mode == "delayed_data_url":
+            cards_html = """
+            <div id="vpn-cards"></div>
+            <script>
+              setTimeout(function () {
+                var root = document.getElementById('vpn-cards');
+                root.innerHTML =
+                  '<div class="vpn-content-block-panel" id="decoy-card" data-url="http://192.168.106.142/" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;margin-bottom:10px;">' +
+                    '<p style="margin:0;font-weight:600;">实验室安全考试系统</p>' +
+                    '<p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.87</p>' +
+                  '</div>' +
+                  '<div class="vpn-content-block-panel" id="jwxt-data-card" data-url="/webvpn/jwxt" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;margin-bottom:10px;">' +
+                    '<div class="vpn-content-block-panel__content">' +
+                      '<p class="vpn-content-block-panel__title" style="margin:0;font-weight:600;">新教务系统－师生端</p>' +
+                      '<p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.142</p>' +
+                    '</div>' +
+                  '</div>';
+              }, 450);
+            </script>
+            """
+        else:
+            cards_html = f"""
+            <div id="vpn-cards" style="{cards_style}">
+              <div class="vpn-content-block-panel" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;margin-bottom:10px;cursor:pointer;" onclick="window.location='/404-lab'">
+                <p style="margin:0;font-weight:600;">实验室安全考试系统</p>
+                <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.87</p>
+              </div>
+              <a class="vpn-content-block-panel block-group__item" data-portal="jwxt-main" href="/webvpn/jwxt" target="_blank" style="display:block;padding:12px;border:1px solid #d8e1ee;border-radius:8px;text-decoration:none;color:inherit;margin-bottom:10px;">
+                <p style="margin:0;font-weight:600;">新教务系统-师生端</p>
+                <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.142</p>
+              </a>
+              <div class="vpn-content-block-panel" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;">
+                <p style="margin:0;font-weight:600;">中国知网</p>
+                <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">www.cnki.net</p>
+              </div>
+            </div>
+            """
+
         body = f"""
         <div class="card">
           <div class="alert-ok">登录成功</div>
           <h2 style="margin:6px 0 12px;">教师用系统</h2>
-          <div id="vpn-cards" style="{cards_style}">
-            <div class="vpn-content-block-panel" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;margin-bottom:10px;cursor:pointer;" onclick="window.location='/404-lab'">
-              <p style="margin:0;font-weight:600;">实验室安全考试系统</p>
-              <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.87</p>
-            </div>
-            <a class="vpn-content-block-panel block-group__item" data-portal="jwxt-main" href="/webvpn/jwxt" target="_blank" style="display:block;padding:12px;border:1px solid #d8e1ee;border-radius:8px;text-decoration:none;color:inherit;margin-bottom:10px;">
-              <p style="margin:0;font-weight:600;">新教务系统-师生端</p>
-              <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">192.168.106.142</p>
-            </a>
-            <div class="vpn-content-block-panel" style="padding:12px;border:1px solid #d8e1ee;border-radius:8px;">
-              <p style="margin:0;font-weight:600;">中国知网</p>
-              <p style="margin:2px 0 0;color:#5a6b88;font-size:12px;">www.cnki.net</p>
-            </div>
-          </div>
+          {cards_html}
         </div>
         {popup_html}
         {delayed_script}

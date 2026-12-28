@@ -1,6 +1,9 @@
 package com.jwxt.express.webview
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.os.Message
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
@@ -47,6 +50,8 @@ class JwxtWebChromeClient(
 ) : WebChromeClient() {
 
     private val pendingResults = linkedSetOf<PendingJsResult>()
+    private val activeTempWebViews = linkedMapOf<WebView, Runnable>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onProgressChanged(view: WebView?, newProgress: Int) {
         onProgressChanged(newProgress.coerceIn(0, 100))
@@ -56,6 +61,7 @@ class JwxtWebChromeClient(
         onTitleChanged(title.orEmpty())
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreateWindow(
         view: WebView?,
         isDialog: Boolean,
@@ -65,14 +71,32 @@ class JwxtWebChromeClient(
         val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
         val context = view?.context ?: return false
         val handled = AtomicBoolean(false)
+        val parentUa = runCatching { view.settings?.userAgentString }.getOrNull()
 
-        val tempWebView = WebView(context).apply {
+        lateinit var tempWebView: WebView
+        val timeoutRunnable = Runnable {
+            if (handled.compareAndSet(false, true)) {
+                destroyTempWebView(tempWebView)
+            }
+        }
+
+        tempWebView = WebView(context).apply {
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                if (!parentUa.isNullOrBlank()) {
+                    userAgentString = parentUa
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     childView: WebView?,
                     request: WebResourceRequest?,
                 ): Boolean {
                     val targetUrl = request?.url?.toString().orEmpty()
+                    if (!AppConfig.isAllowedWebUrl(targetUrl)) {
+                        return false
+                    }
                     dispatchOnce(childView, targetUrl)
                     return true
                 }
@@ -83,25 +107,45 @@ class JwxtWebChromeClient(
                     favicon: Bitmap?,
                 ) {
                     val targetUrl = url.orEmpty()
+                    if (!AppConfig.isAllowedWebUrl(targetUrl)) {
+                        return
+                    }
                     dispatchOnce(childView, targetUrl)
                 }
 
                 private fun dispatchOnce(childView: WebView?, targetUrl: String) {
                     if (!handled.compareAndSet(false, true)) return
-                    if (AppConfig.isAllowedWebUrl(targetUrl)) {
-                        onNewWindowUrl(targetUrl)
-                    }
-                    runCatching {
-                        childView?.stopLoading()
-                        childView?.destroy()
+                    mainHandler.removeCallbacks(timeoutRunnable)
+                    onNewWindowUrl(targetUrl)
+                    val targetView = childView ?: tempWebView
+                    targetView.post {
+                        destroyTempWebView(targetView)
                     }
                 }
             }
         }
 
+        synchronized(activeTempWebViews) {
+            activeTempWebViews[tempWebView] = timeoutRunnable
+        }
+        mainHandler.postDelayed(timeoutRunnable, TEMP_WEBVIEW_TIMEOUT_MS)
+
         transport.webView = tempWebView
         resultMsg.sendToTarget()
         return true
+    }
+
+    private fun destroyTempWebView(tempWebView: WebView) {
+        val timeoutRunnable = synchronized(activeTempWebViews) {
+            activeTempWebViews.remove(tempWebView)
+        }
+        if (timeoutRunnable != null) {
+            mainHandler.removeCallbacks(timeoutRunnable)
+        }
+        runCatching {
+            tempWebView.stopLoading()
+            tempWebView.destroy()
+        }
     }
 
     override fun onJsAlert(
@@ -169,6 +213,19 @@ class JwxtWebChromeClient(
             copy
         }
         snapshot.forEach { it.cancelWithoutRemoval() }
+
+        val tempSnapshot = synchronized(activeTempWebViews) {
+            val copy = activeTempWebViews.entries.map { it.key to it.value }
+            activeTempWebViews.clear()
+            copy
+        }
+        tempSnapshot.forEach { (tempView, timeout) ->
+            mainHandler.removeCallbacks(timeout)
+            runCatching {
+                tempView.stopLoading()
+                tempView.destroy()
+            }
+        }
     }
 
     private fun register(result: JsResult): PendingJsResult {
@@ -217,5 +274,9 @@ class JwxtWebChromeClient(
             if (!resolved.compareAndSet(false, true)) return
             runCatching { result.cancel() }
         }
+    }
+
+    companion object {
+        private const val TEMP_WEBVIEW_TIMEOUT_MS = 10_000L
     }
 }

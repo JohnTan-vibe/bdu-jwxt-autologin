@@ -405,7 +405,7 @@ fun SettingsScreen(
                                 },
                                 supportingText = {
                                     Text(
-                                        text = "WebVPN 登录后自动点击对应入口卡片；留空不跳转。",
+                                        text = "WebVPN 登录后自动点击对应入口卡片（默认「新教务系统-师生端」，清空并保存则不跳转）。",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colorScheme.onSurfaceVariant,
                                     )

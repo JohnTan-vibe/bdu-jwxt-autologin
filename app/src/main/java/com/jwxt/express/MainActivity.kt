@@ -144,6 +144,8 @@ class MainActivity : ComponentActivity() {
                 val status by coordinator.status.collectAsState()
                 val steps by coordinator.steps.collectAsState()
                 val popupDismissCount by coordinator.popupDismissCount.collectAsState()
+                val autoEnterPending by coordinator.autoEnterPending.collectAsState()
+                val autoEnterClaimed by coordinator.autoEnterClaimed.collectAsState()
 
                 BackHandler(enabled = currentConfig.isConfigured() && canGoBack) {
                     webViewInstance?.goBack()
@@ -163,6 +165,8 @@ class MainActivity : ComponentActivity() {
                     loadError = loadError,
                     showDiagnostics = showDiagnostics,
                     autoEnterTarget = currentConfig.autoEnterTarget,
+                    autoEnterPending = autoEnterPending,
+                    autoEnterClaimed = autoEnterClaimed,
                     popupDismissCount = popupDismissCount,
                 )
 

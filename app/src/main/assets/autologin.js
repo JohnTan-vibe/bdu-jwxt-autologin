@@ -28,8 +28,13 @@
   var POPUP_CLOSE_TEXT_RE = /^(关闭|我知道了|暂不关注|以后再说|下次再说|不再提示|跳过|×|✕|✖|x|close)$/i;
   var POPUP_DISMISS_OBSERVE_MS = 15000;
   var POPUP_FALLBACK_HIDE_DELAY_MS = 250;
-  var AUTO_ENTER_CLICKABLE_SELECTOR = 'a[href], button, [onclick], [role="button"], [data-url], [data-href], [data-link], .vpn-content-block-panel, .block-group__item, .resource-item, .card, .list-group-item';
+  var AUTO_ENTER_CLICKABLE_SELECTOR = 'a[href], button, [onclick], [role="button"], [data-url], [data-href], [data-redirect], [data-link], .vpn-content-block-panel, .vpn-content-block-panel__content, .vpn-content-block-panel__title, .block-group__item, .resource-item, .card, .list-group-item';
   var AUTO_ENTER_LEAF_SELECTOR = 'p, span, div, h1, h2, h3, h4, h5, li, td, a';
+  var AUTO_ENTER_RETRY_DELAYS_MS = [400, 1000, 2000];
+  var AUTO_ENTER_DATA_ATTRS = ['data-url', 'data-href', 'data-redirect', 'data-link'];
+  var AUTO_ENTER_FALLBACK_NAV_DELAY_MS = 600;
+  var WINDOW_OPEN_INTERCEPT_MS = 3000;
+  var DASH_RE = /[‐‑‒–—―－]/g;
 
   // Idempotent installation: repeated onPageFinished calls just re-trigger evaluation.
   if (window.__jwxtAutoLoginInstalled) {
@@ -48,6 +53,11 @@
   var submitTimer = null;
   var postSubmitSettleTimer = null;
   var popupObserveStopTimer = null;
+  var autoEnterRetryTimers = [];
+  var autoEnterRetryArmed = false;
+  var autoEnterFallbackTimer = null;
+  var origWindowOpen = null;
+  var windowOpenRestoreTimer = null;
   var popupObserveDeadline = Date.now() + POPUP_DISMISS_OBSERVE_MS;
   var isSubmitting = false;
   var submittedOnThisDocument = false;
@@ -860,8 +870,25 @@
     }
   }
 
+  function normalizeForMatch(raw) {
+    return normalizeText(raw).replace(DASH_RE, '-').toLowerCase();
+  }
+
+  function getElementLabelText(el) {
+    if (!el) return '';
+    return normalizeText(
+      el.innerText ||
+      el.textContent ||
+      (el.getAttribute && el.getAttribute('aria-label')) ||
+      (el.getAttribute && el.getAttribute('title')) ||
+      (el.getAttribute && el.getAttribute('data-title')) ||
+      (el.getAttribute && el.getAttribute('data-name')) ||
+      ''
+    );
+  }
+
   function matchesTargetKeyword(rawText, keywordNorm, keywordCompact) {
-    var textNorm = normalizeText(rawText).toLowerCase();
+    var textNorm = normalizeForMatch(rawText);
     if (!textNorm) return 0;
     var textCompact = textNorm.replace(/\s+/g, '');
     if (textNorm === keywordNorm || textCompact === keywordCompact) {
@@ -891,7 +918,7 @@
       return null;
     }
 
-    var keywordNorm = normalizeText(spec).toLowerCase();
+    var keywordNorm = normalizeForMatch(spec);
     var keywordCompact = keywordNorm.replace(/\s+/g, '');
     if (!keywordNorm) return null;
 
@@ -904,7 +931,7 @@
       for (var i = 0; i < clickables.length; i++) {
         var el = clickables[i];
         if (!isElementVisible(el, false)) continue;
-        var text = normalizeText(el.innerText || el.textContent || el.getAttribute('aria-label') || el.getAttribute('title') || '');
+        var text = getElementLabelText(el);
         if (!text || text.length > 240) continue;
         var matchBonus = matchesTargetKeyword(text, keywordNorm, keywordCompact);
         if (matchBonus <= 0) continue;
@@ -917,12 +944,16 @@
           el.hasAttribute('onclick') ||
           el.hasAttribute('data-url') ||
           el.hasAttribute('data-href') ||
+          el.hasAttribute('data-redirect') ||
           el.hasAttribute('data-link') ||
           isPointerCursor(el)
         ) {
           score += 15;
         }
-        if (score > bestScore) {
+        if (
+          score > bestScore ||
+          (bestEl && bestEl !== el && bestEl.contains(el) && score >= bestScore - 10)
+        ) {
           bestScore = score;
           bestEl = el;
         }
@@ -931,14 +962,14 @@
 
     if (bestEl) return bestEl;
 
-    // Fallback for jQuery-delegated <div> cards without explicit onclick/href attributes.
+    // Fallback for jQuery/Vue-delegated <div> cards without explicit onclick/href attributes.
     for (var d3 = 0; d3 < docs.length; d3++) {
       var doc3 = docs[d3];
       var leaves = safeQuerySelectorAll(doc3, AUTO_ENTER_LEAF_SELECTOR);
       for (var j = 0; j < leaves.length; j++) {
         var leaf = leaves[j];
         if (!isElementVisible(leaf, false)) continue;
-        var leafText = normalizeText(leaf.innerText || leaf.textContent || '');
+        var leafText = getElementLabelText(leaf);
         if (!leafText || leafText.length > 80) continue;
         var leafBonus = matchesTargetKeyword(leafText, keywordNorm, keywordCompact);
         if (leafBonus <= 0) continue;
@@ -950,7 +981,7 @@
           var currText = normalizeText(curr.innerText || curr.textContent || '');
           if (currText.length > 240) break;
           if (
-            curr.matches('a[href], button, [onclick], [role="button"], [data-url], [data-href], [data-link], .vpn-content-block-panel, .block-group__item, .resource-item, .card, .list-group-item') ||
+            curr.matches('a[href], button, [onclick], [role="button"], [data-url], [data-href], [data-redirect], [data-link], .vpn-content-block-panel, .block-group__item, .resource-item, .card, .list-group-item') ||
             isPointerCursor(curr)
           ) {
             chosen = curr;
@@ -960,10 +991,13 @@
           curr = curr.parentElement;
         }
 
-        var chosenText = normalizeText(chosen.innerText || chosen.textContent || '');
+        var chosenText = getElementLabelText(chosen);
         var chosenScore = leafBonus + Math.max(0, 200 - chosenText.length);
         if (isPointerCursor(chosen)) chosenScore += 15;
-        if (chosenScore > bestScore) {
+        if (
+          chosenScore > bestScore ||
+          (bestEl && bestEl !== chosen && bestEl.contains(chosen) && chosenScore >= bestScore - 10)
+        ) {
           bestScore = chosenScore;
           bestEl = chosen;
         }
@@ -973,8 +1007,131 @@
     return bestEl;
   }
 
-  function activateAutoEnterTarget(target) {
+  function installWindowOpenInterceptor() {
+    if (origWindowOpen === null && typeof window.open === 'function') {
+      origWindowOpen = window.open;
+      window.open = function (url) {
+        var strUrl = url === undefined || url === null ? '' : String(url).trim();
+        if (strUrl && !/^about:blank$/i.test(strUrl) && !/^javascript:/i.test(strUrl)) {
+          try {
+            var resolved = new URL(strUrl, window.location.href).href;
+            if (/^https?:\/\//i.test(resolved)) {
+              window.location.assign(resolved);
+              return window;
+            }
+          } catch (_) {}
+        }
+        return origWindowOpen.apply(window, arguments);
+      };
+    }
+    windowOpenRestoreTimer = clearTimer(windowOpenRestoreTimer);
+    windowOpenRestoreTimer = setTimeout(function () {
+      windowOpenRestoreTimer = null;
+      if (origWindowOpen !== null) {
+        window.open = origWindowOpen;
+        origWindowOpen = null;
+      }
+    }, WINDOW_OPEN_INTERCEPT_MS);
+  }
+
+  function findInnermostMatchingDescendant(root, targetSpec) {
+    var spec = String(targetSpec || '').trim();
+    if (!spec || /^css:/i.test(spec)) return root;
+    var keywordNorm = normalizeForMatch(spec);
+    var keywordCompact = keywordNorm.replace(/\s+/g, '');
+    if (!keywordNorm) return root;
+
+    var descendants = safeQuerySelectorAll(root, AUTO_ENTER_LEAF_SELECTOR);
+    var deepest = root;
+    var deepestDepth = -1;
+    for (var i = 0; i < descendants.length; i++) {
+      var cand = descendants[i];
+      if (!isElementVisible(cand, false)) continue;
+      var text = getElementLabelText(cand);
+      if (!text || text.length > 160) continue;
+      if (matchesTargetKeyword(text, keywordNorm, keywordCompact) <= 0) continue;
+      var depth = 0;
+      var node = cand;
+      while (node && node !== root) {
+        depth++;
+        node = node.parentElement;
+      }
+      if (depth > deepestDepth) {
+        deepestDepth = depth;
+        deepest = cand;
+      }
+    }
+    return deepest;
+  }
+
+  function findSameOriginDataUrl(target) {
+    var scope = [];
+    if (target) scope.push(target);
+    var parent = target ? target.parentElement : null;
+    for (var depth = 0; depth < 3 && parent && parent !== document.body && parent !== document.documentElement; depth++) {
+      var parentText = normalizeText(parent.innerText || parent.textContent || '');
+      if (parentText.length > 240) break;
+      scope.push(parent);
+      parent = parent.parentElement;
+    }
+    if (target) {
+      var inner = safeQuerySelectorAll(target, '[data-url], [data-href], [data-redirect], [data-link]');
+      for (var i = 0; i < inner.length; i++) {
+        scope.push(inner[i]);
+      }
+    }
+
+    var currentOrigin = window.location.origin;
+    var currentHref = window.location.href;
+    for (var s = 0; s < scope.length; s++) {
+      var el = scope[s];
+      if (!el || typeof el.getAttribute !== 'function') continue;
+      for (var a = 0; a < AUTO_ENTER_DATA_ATTRS.length; a++) {
+        var raw = (el.getAttribute(AUTO_ENTER_DATA_ATTRS[a]) || '').trim();
+        if (!raw || /^javascript:/i.test(raw) || raw === '#') continue;
+        try {
+          var parsed = new URL(raw, currentHref);
+          if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+              parsed.origin === currentOrigin &&
+              parsed.href !== currentHref) {
+            return parsed.href;
+          }
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  function clearAutoEnterRetries() {
+    for (var i = 0; i < autoEnterRetryTimers.length; i++) {
+      clearTimeout(autoEnterRetryTimers[i]);
+    }
+    autoEnterRetryTimers = [];
+    autoEnterRetryArmed = false;
+  }
+
+  function scheduleAutoEnterRetries() {
+    if (autoEnterRetryArmed) return;
+    autoEnterRetryArmed = true;
+    for (var i = 0; i < AUTO_ENTER_RETRY_DELAYS_MS.length; i++) {
+      (function (delayMs) {
+        var timerId = setTimeout(function () {
+          var host = getHost();
+          var state = host ? readState(host) : null;
+          if (state && state.autoEnterPending) {
+            evaluate();
+          }
+        }, delayMs);
+        autoEnterRetryTimers.push(timerId);
+      })(AUTO_ENTER_RETRY_DELAYS_MS[i]);
+    }
+  }
+
+  function activateAutoEnterTarget(target, targetSpec) {
     if (!target) return false;
+    var beforeHref = window.location.href;
+    installWindowOpenInterceptor();
+
     var linkEl = null;
     try {
       if (target.matches && target.matches('a[href]')) {
@@ -998,16 +1155,33 @@
       } catch (_) {}
       try {
         linkEl.click();
-        return true;
       } catch (_) {}
+    } else {
+      var clickEl = findInnermostMatchingDescendant(target, targetSpec) || target;
+      try {
+        if (typeof clickEl.scrollIntoView === 'function') {
+          clickEl.scrollIntoView({ block: 'center' });
+        }
+      } catch (_) {}
+      try {
+        clickEl.click();
+      } catch (_) {
+        return false;
+      }
     }
 
-    try {
-      target.click();
-      return true;
-    } catch (_) {
-      return false;
-    }
+    autoEnterFallbackTimer = clearTimer(autoEnterFallbackTimer);
+    autoEnterFallbackTimer = setTimeout(function () {
+      autoEnterFallbackTimer = null;
+      if (window.location.href !== beforeHref) return;
+      var fallbackUrl = findSameOriginDataUrl(target);
+      if (fallbackUrl) {
+        try {
+          window.location.assign(fallbackUrl);
+        } catch (_) {}
+      }
+    }, AUTO_ENTER_FALLBACK_NAV_DELAY_MS);
+    return true;
   }
 
   function shouldKeepPopupObserverAlive(state) {
@@ -1075,6 +1249,7 @@
       observer.observe(target, {
         childList: true,
         subtree: true,
+        characterData: true,
         attributes: true,
         attributeFilter: ['style', 'class', 'hidden', 'type', 'disabled', 'readonly']
       });
@@ -1206,11 +1381,15 @@
       ensureObserver();
       var targetEl = findAutoEnterTarget(docs, autoEnterTarget);
       if (targetEl) {
+        clearAutoEnterRetries();
         if (safeClaimAutoEnter(host)) {
-          activateAutoEnterTarget(targetEl);
+          activateAutoEnterTarget(targetEl, autoEnterTarget);
         }
         return;
       }
+      scheduleAutoEnterRetries();
+    } else if (!state.autoEnterPending) {
+      clearAutoEnterRetries();
     }
 
     // Step 4: Idle / exhausted settling & bounded popup observation.
@@ -1273,6 +1452,13 @@
     submitTimer = clearTimer(submitTimer);
     postSubmitSettleTimer = clearTimer(postSubmitSettleTimer);
     popupObserveStopTimer = clearTimer(popupObserveStopTimer);
+    autoEnterFallbackTimer = clearTimer(autoEnterFallbackTimer);
+    clearAutoEnterRetries();
+    windowOpenRestoreTimer = clearTimer(windowOpenRestoreTimer);
+    if (origWindowOpen !== null) {
+      window.open = origWindowOpen;
+      origWindowOpen = null;
+    }
     ensureObserver();
     evaluate();
   };

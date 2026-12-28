@@ -223,7 +223,10 @@ class ConfigCodecTest {
         assertTrue(repo.setAutoDismissPopups(true).autoDismissPopups)
         assertTrue(repo.load().autoDismissPopups)
 
-        // v1 JSON lacking autoEnterTarget and autoDismissPopups falls back cleanly.
+        // Default AppConfig uses 新教务系统-师生端.
+        assertEquals(AppConfig.DEFAULT_AUTO_ENTER_TARGET, AppConfig().autoEnterTarget)
+
+        // v1 JSON lacking autoEnterTarget migrates to DEFAULT_AUTO_ENTER_TARGET while defaulting popup dismiss to true.
         val v1Json = """
             {
               "version": 1,
@@ -235,7 +238,27 @@ class ConfigCodecTest {
             }
         """.trimIndent()
         val v1Decoded = ConfigCodec.decode(v1Json)
-        assertEquals("", v1Decoded.autoEnterTarget)
+        assertEquals(AppConfig.DEFAULT_AUTO_ENTER_TARGET, v1Decoded.autoEnterTarget)
         assertTrue(v1Decoded.autoDismissPopups)
+
+        // v1 JSON with explicit blank autoEnterTarget also migrates once to DEFAULT_AUTO_ENTER_TARGET.
+        val v1BlankJson = """
+            {
+              "version": 1,
+              "entryUrl": "https://webvpn.example.edu.cn/",
+              "autoLoginEnabled": true,
+              "autoEnterTarget": "",
+              "passwordGroups": [
+                { "id": "g1", "name": "WebVPN", "username": "u", "password": "p" }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(AppConfig.DEFAULT_AUTO_ENTER_TARGET, ConfigCodec.decode(v1BlankJson).autoEnterTarget)
+
+        // v2 JSON with explicit blank autoEnterTarget is respected as disabled auto-enter.
+        val v2Blank = original.copy(autoEnterTarget = "")
+        val v2Encoded = ConfigCodec.encode(v2Blank)
+        assertTrue(v2Encoded.contains("\"version\":2"))
+        assertEquals("", ConfigCodec.decode(v2Encoded).autoEnterTarget)
     }
 }

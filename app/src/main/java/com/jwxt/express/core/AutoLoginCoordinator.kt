@@ -25,8 +25,8 @@ class AutoLoginCoordinator(
 
     private var config: AppConfig = initialConfig
     private var autoLoginActive: Boolean = false
-    private var autoEnterPending: Boolean = false
-    private var autoEnterClaimed: Boolean = false
+    private var autoEnterPendingFlag: Boolean = false
+    private var autoEnterClaimedFlag: Boolean = false
     private var currentStep: Int = 0
     private var lastClaimTimestampMs: Long = -debounceMs
     private val claimedTimestamps = mutableMapOf<Int, Long>()
@@ -39,6 +39,12 @@ class AutoLoginCoordinator(
 
     private val _popupDismissCount = MutableStateFlow(0)
     val popupDismissCount: StateFlow<Int> = _popupDismissCount.asStateFlow()
+
+    private val _autoEnterPending = MutableStateFlow(false)
+    val autoEnterPending: StateFlow<Boolean> = _autoEnterPending.asStateFlow()
+
+    private val _autoEnterClaimed = MutableStateFlow(false)
+    val autoEnterClaimed: StateFlow<Boolean> = _autoEnterClaimed.asStateFlow()
 
     init {
         require(debounceMs >= 0L) { "debounceMs must be non-negative" }
@@ -87,8 +93,8 @@ class AutoLoginCoordinator(
             lastClaimTimestampMs = lastClaimTimestampMs,
             remainingDebounceMs = remainingDebounceMsLocked(now),
             steps = buildStepsLocked(_status.value),
-            autoEnterPending = autoEnterPending,
-            autoEnterClaimed = autoEnterClaimed,
+            autoEnterPending = autoEnterPendingFlag,
+            autoEnterClaimed = autoEnterClaimedFlag,
             popupDismissCount = _popupDismissCount.value,
         )
     }
@@ -106,7 +112,7 @@ class AutoLoginCoordinator(
                 put("totalSteps", groups.size)
                 put("retryDelayMs", retryDelayMs)
                 put("autoEnterTarget", config.autoEnterTarget.trim())
-                put("autoEnterPending", autoEnterPending)
+                put("autoEnterPending", autoEnterPendingFlag)
                 put("autoDismissPopups", config.autoDismissPopups)
                 if (canExposeGroup) {
                     val group = groups[currentStep]
@@ -162,9 +168,9 @@ class AutoLoginCoordinator(
     override fun claimAutoEnter(): Boolean {
         synchronized(lock) {
             val targetName = config.autoEnterTarget.trim()
-            if (!autoEnterPending || autoEnterClaimed || targetName.isEmpty()) return false
-            autoEnterClaimed = true
-            autoEnterPending = false
+            if (!autoEnterPendingFlag || autoEnterClaimedFlag || targetName.isEmpty()) return false
+            autoEnterClaimedFlag = true
+            autoEnterPendingFlag = false
             publishLocked(AutoLoginStatus.EnteringTarget(targetName = targetName))
             return true
         }
@@ -192,7 +198,7 @@ class AutoLoginCoordinator(
             when {
                 // Valid-cookie homepage or fresh login page before step 0 runs.
                 currentStep == 0 -> {
-                    val baseStatus = if (autoLoginActive || config.autoLoginEnabled || autoEnterClaimed) {
+                    val baseStatus = if (autoLoginActive || config.autoLoginEnabled || autoEnterClaimedFlag) {
                         AutoLoginStatus.Idle
                     } else {
                         AutoLoginStatus.Disabled
@@ -230,16 +236,16 @@ class AutoLoginCoordinator(
         currentStep = 0
         lastClaimTimestampMs = -debounceMs
         claimedTimestamps.clear()
-        autoEnterClaimed = false
+        autoEnterClaimedFlag = false
         _popupDismissCount.value = 0
 
         val hasAutoEnterTarget = config.autoEnterTarget.trim().isNotEmpty()
-        autoEnterPending = hasAutoEnterTarget && (forceEnableWhenConfigured || config.autoLoginEnabled)
+        autoEnterPendingFlag = hasAutoEnterTarget && (forceEnableWhenConfigured || config.autoLoginEnabled)
 
         when {
             !config.isConfigured() -> {
                 autoLoginActive = false
-                autoEnterPending = false
+                autoEnterPendingFlag = false
                 publishLocked(AutoLoginStatus.NeedsConfig)
             }
 
@@ -268,6 +274,8 @@ class AutoLoginCoordinator(
     private fun publishLocked(newStatus: AutoLoginStatus) {
         _status.value = newStatus
         _steps.value = buildStepsLocked(newStatus)
+        _autoEnterPending.value = autoEnterPendingFlag
+        _autoEnterClaimed.value = autoEnterClaimedFlag
     }
 
     private fun buildStepsLocked(currentStatus: AutoLoginStatus): List<StepSnapshot> {

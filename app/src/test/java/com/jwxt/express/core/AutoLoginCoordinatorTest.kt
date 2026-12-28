@@ -31,10 +31,11 @@ class AutoLoginCoordinatorTest {
         password = "SECRET_LAYER_TWO",
     )
 
-    private fun twoLayerConfig(enabled: Boolean = true) = AppConfig(
+    private fun twoLayerConfig(enabled: Boolean = true, autoEnterTarget: String = "") = AppConfig(
         entryUrl = "http://jwxt.example.edu.cn/login",
         autoLoginEnabled = enabled,
         passwordGroups = listOf(layer1, layer2),
+        autoEnterTarget = autoEnterTarget,
     )
 
     @Test
@@ -262,9 +263,13 @@ class AutoLoginCoordinatorTest {
         assertTrue(state0.getBoolean("autoDismissPopups"))
 
         // Step 0 claimed at t=1000; auto-enter works immediately without waiting for debounceMs.
+        assertTrue(coordinator.autoEnterPending.value)
+        assertFalse(coordinator.autoEnterClaimed.value)
         assertTrue(coordinator.claimStep(0))
         assertEquals(1_000L, coordinator.getRemainingDebounceMs())
         assertTrue(coordinator.claimAutoEnter())
+        assertFalse(coordinator.autoEnterPending.value)
+        assertTrue(coordinator.autoEnterClaimed.value)
         assertEquals(AutoLoginStatus.EnteringTarget("新教务系统-师生端"), coordinator.status.value)
         assertFalse(coordinator.claimAutoEnter()) // single-shot guard
         assertFalse(JSONObject(coordinator.getStateJson()).getBoolean("autoEnterPending"))
@@ -289,6 +294,8 @@ class AutoLoginCoordinatorTest {
         assertEquals(0, coordinator.popupDismissCount.value)
         assertTrue(coordinator.snapshot().autoEnterPending)
         assertFalse(coordinator.snapshot().autoEnterClaimed)
+        assertTrue(coordinator.autoEnterPending.value)
+        assertFalse(coordinator.autoEnterClaimed.value)
     }
 
     @Test
