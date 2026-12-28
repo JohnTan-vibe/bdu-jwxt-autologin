@@ -724,9 +724,12 @@ private fun AppUpdateSection(
         updateState is AppUpdateUiState.NeedsInstallPermission
 
     val statusText: String = when (updateState) {
-        AppUpdateUiState.Idle -> "仅在手动点击时检查 GitHub 新版本；覆盖安装自动保留 Cookie 与登录配置。"
-        AppUpdateUiState.Checking -> "正在从 GitHub 发布通道检查最新版本…"
-        is AppUpdateUiState.UpToDate -> "当前已是最新版本 v${updateState.latestVersionName}。"
+        AppUpdateUiState.Idle -> "仅在手动点击时检查更新；优先走国内镜像源，覆盖安装保留 Cookie 与配置。"
+        AppUpdateUiState.Checking -> "正在通过国内镜像与 GitHub 检查最新版本…"
+        is AppUpdateUiState.UpToDate -> {
+            val viaSuffix = if (updateState.sourceLabel.isNotBlank()) "（${updateState.sourceLabel}）" else ""
+            "当前已是最新版本 v${updateState.latestVersionName}$viaSuffix。"
+        }
         is AppUpdateUiState.Available -> "发现新版本 v${updateState.manifest.versionName}，点击查看更新说明并下载。"
         is AppUpdateUiState.Downloading -> if (updateState.verifying) {
             "正在校验安装包完整性（SHA-256）…"
@@ -737,7 +740,8 @@ private fun AppUpdateSection(
             } else {
                 ""
             }
-            "正在下载 v${updateState.manifest.versionName}：$done$total"
+            val sourcePrefix = if (updateState.sourceLabel.isNotBlank()) "${updateState.sourceLabel} · " else ""
+            "${sourcePrefix}正在下载 v${updateState.manifest.versionName}：$done$total"
         }
         is AppUpdateUiState.ReadyToInstall -> "v${updateState.manifest.versionName} 已下载并通过校验，可立即覆盖安装。"
         is AppUpdateUiState.NeedsInstallPermission -> "v${updateState.manifest.versionName} 已就绪，需先开启「安装未知应用」权限。"
@@ -787,7 +791,7 @@ private fun AppUpdateSection(
                         color = colorScheme.onSurface,
                     )
                     Text(
-                        text = "Build $appVersionCode · GitHub 发布通道",
+                        text = "Build $appVersionCode · 国内镜像 + GitHub 自动容灾",
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = colorScheme.onSurfaceVariant,
                     )
@@ -1017,12 +1021,17 @@ private fun UpdateChannelDialog(
                                 "正在校验 SHA-256 指纹…"
                             } else {
                                 val done = UpdateManifestParser.formatFileSize(updateState.downloadedBytes)
+                                val sourcePrefix = if (updateState.sourceLabel.isNotBlank()) {
+                                    "${updateState.sourceLabel} · "
+                                } else {
+                                    ""
+                                }
                                 if (hasTotal) {
                                     val total = UpdateManifestParser.formatFileSize(updateState.totalBytes)
                                     val percent = (progress!! * 100f).toInt()
-                                    "已下载 $done / $total（$percent%）"
+                                    "${sourcePrefix}已下载 $done / $total（$percent%）"
                                 } else {
-                                    "已下载 $done"
+                                    "${sourcePrefix}已下载 $done"
                                 }
                             }
                             Text(

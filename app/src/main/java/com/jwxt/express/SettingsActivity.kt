@@ -401,10 +401,14 @@ class SettingsActivity : ComponentActivity() {
                 when (val result = updateClient.checkForUpdate(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)) {
                     is UpdateCheckResult.UpToDate -> {
                         uiState = uiState.copy(
-                            updateState = AppUpdateUiState.UpToDate(result.latestVersionName),
+                            updateState = AppUpdateUiState.UpToDate(
+                                latestVersionName = result.latestVersionName,
+                                sourceLabel = result.sourceLabel,
+                            ),
                             showUpdateDialog = false,
                         )
-                        showSnackbar("当前已是最新版本 v${BuildConfig.VERSION_NAME}")
+                        val viaSuffix = if (result.sourceLabel.isNotBlank()) "（${result.sourceLabel}）" else ""
+                        showSnackbar("当前已是最新版本 v${BuildConfig.VERSION_NAME}$viaSuffix")
                     }
                     is UpdateCheckResult.UpdateAvailable -> {
                         pendingInstallApk = null
@@ -461,6 +465,7 @@ class SettingsActivity : ComponentActivity() {
                                 downloadedBytes = progress.downloadedBytes,
                                 totalBytes = progress.totalBytes,
                                 verifying = verifying,
+                                sourceLabel = progress.sourceLabel,
                             ),
                         )
                     }

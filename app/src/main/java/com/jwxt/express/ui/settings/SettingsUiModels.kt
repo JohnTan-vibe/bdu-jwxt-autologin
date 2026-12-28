@@ -8,13 +8,17 @@ import com.jwxt.express.update.UpdateManifest
 sealed interface AppUpdateUiState {
     data object Idle : AppUpdateUiState
     data object Checking : AppUpdateUiState
-    data class UpToDate(val latestVersionName: String) : AppUpdateUiState
+    data class UpToDate(
+        val latestVersionName: String,
+        val sourceLabel: String = "",
+    ) : AppUpdateUiState
     data class Available(val manifest: UpdateManifest) : AppUpdateUiState
     data class Downloading(
         val manifest: UpdateManifest,
         val downloadedBytes: Long,
         val totalBytes: Long,
         val verifying: Boolean = false,
+        val sourceLabel: String = "",
     ) : AppUpdateUiState
     data class ReadyToInstall(
         val manifest: UpdateManifest,

@@ -18,9 +18,15 @@ import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
 
+data class UpdateEndpoint(
+    val label: String,
+    val url: String,
+)
+
 data class DownloadProgress(
     val downloadedBytes: Long,
     val totalBytes: Long,
+    val sourceLabel: String = "",
 ) {
     val fraction: Float?
         get() = if (totalBytes > 0L) {
@@ -32,65 +38,148 @@ data class DownloadProgress(
 
 sealed interface UpdateCheckResult {
     data class UpdateAvailable(val manifest: UpdateManifest) : UpdateCheckResult
-    data class UpToDate(val latestVersionName: String) : UpdateCheckResult
+    data class UpToDate(val latestVersionName: String, val sourceLabel: String = "") : UpdateCheckResult
 }
 
 class UpdateException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * User-triggered HTTP client for checking and downloading APK releases from GitHub Releases.
+ * User-triggered HTTP client for checking and downloading APK releases across direct
+ * mainland-friendly GitHub mirrors with automatic failover to GitHub itself.
  * Validates HTTPS and host allowlist across every redirect hop, verifies APK magic bytes,
  * exact file size (when specified), and SHA-256 digest before accepting a download.
  */
 class AppUpdateClient(
-    private val manifestUrl: String,
+    private val manifestEndpoints: List<UpdateEndpoint>,
     private val apiFallbackUrl: String?,
     val releasesPageUrl: String,
+    private val apkMirrorBuilder: (UpdateManifest) -> List<UpdateEndpoint> = { emptyList() },
     private val allowedHosts: Set<String> = DEFAULT_ALLOWED_HOSTS,
     private val requireHttps: Boolean = true,
-    private val connectTimeoutMs: Int = 15_000,
-    private val readTimeoutMs: Int = 30_000,
+    private val checkConnectTimeoutMs: Int = 8_000,
+    private val checkReadTimeoutMs: Int = 10_000,
+    private val downloadConnectTimeoutMs: Int = 10_000,
+    private val downloadReadTimeoutMs: Int = 30_000,
     private val userAgent: String = "BduJwxtExpress-Updater",
 ) {
+    constructor(
+        manifestUrl: String,
+        apiFallbackUrl: String?,
+        releasesPageUrl: String,
+        allowedHosts: Set<String> = DEFAULT_ALLOWED_HOSTS,
+        requireHttps: Boolean = true,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 30_000,
+        userAgent: String = "BduJwxtExpress-Updater",
+    ) : this(
+        manifestEndpoints = listOf(UpdateEndpoint(label = "GitHub 直连", url = manifestUrl)),
+        apiFallbackUrl = apiFallbackUrl,
+        releasesPageUrl = releasesPageUrl,
+        apkMirrorBuilder = { emptyList() },
+        allowedHosts = allowedHosts,
+        requireHttps = requireHttps,
+        checkConnectTimeoutMs = connectTimeoutMs,
+        checkReadTimeoutMs = readTimeoutMs,
+        downloadConnectTimeoutMs = connectTimeoutMs,
+        downloadReadTimeoutMs = readTimeoutMs,
+        userAgent = userAgent,
+    )
+
     suspend fun checkForUpdate(
         currentVersionCode: Int,
         currentVersionName: String,
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
-        val manifest = try {
-            val rawManifest = fetchText(manifestUrl, acceptHeader = "application/json")
-            UpdateManifestParser.parseManifestJson(rawManifest, releasesPageUrl)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpStatusException) {
-            if (e.code == HttpURLConnection.HTTP_NOT_FOUND && !apiFallbackUrl.isNullOrBlank()) {
-                val rawRelease = fetchText(
-                    apiFallbackUrl,
-                    acceptHeader = "application/vnd.github+json",
+        var lastError: Throwable? = null
+        var lastMessage: String? = null
+        var winningManifest: UpdateManifest? = null
+        var winningLabel = ""
+
+        for (endpoint in manifestEndpoints) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val rawManifest = fetchText(
+                    url = endpoint.url,
+                    acceptHeader = "application/json",
+                    connectTimeoutMs = checkConnectTimeoutMs,
+                    readTimeoutMs = checkReadTimeoutMs,
                 )
-                try {
-                    UpdateManifestParser.parseGitHubReleaseJson(rawRelease, releasesPageUrl)
-                } catch (parseError: Exception) {
-                    throw UpdateException(parseError.message ?: "解析发布信息失败", parseError)
+                winningManifest = UpdateManifestParser.parseManifestJson(rawManifest, releasesPageUrl)
+                winningLabel = endpoint.label
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: UpdateException) {
+                if (manifestEndpoints.size == 1 && e.message.orEmpty().contains("已拦截")) {
+                    throw e
                 }
-            } else {
-                throw mapHttpError(e.code, e)
+                lastError = e
+                lastMessage = e.message
+            } catch (e: HttpStatusException) {
+                lastError = e
+                lastMessage = mapHttpError(e.code, e).message
+            } catch (e: SocketTimeoutException) {
+                lastError = e
+                lastMessage = "连接 ${endpoint.label} 超时"
+            } catch (e: UnknownHostException) {
+                lastError = e
+                lastMessage = "无法解析 ${endpoint.label} 域名"
+            } catch (e: IOException) {
+                lastError = e
+                lastMessage = e.message ?: "网络异常"
+            } catch (e: Exception) {
+                lastError = e
+                lastMessage = "解析更新清单失败：${e.message ?: "格式异常"}"
             }
-        } catch (e: UpdateException) {
-            throw e
-        } catch (e: SocketTimeoutException) {
-            throw UpdateException("连接 GitHub 超时，请检查网络后重试", e)
-        } catch (e: UnknownHostException) {
-            throw UpdateException("无法解析 GitHub 域名，请检查网络连接", e)
-        } catch (e: IOException) {
-            throw UpdateException("检查更新失败：${e.message ?: "网络异常"}", e)
-        } catch (e: Exception) {
-            throw UpdateException("解析更新清单失败：${e.message ?: "格式异常"}", e)
+        }
+
+        if (winningManifest == null && !apiFallbackUrl.isNullOrBlank()) {
+            currentCoroutineContext().ensureActive()
+            try {
+                val rawRelease = fetchText(
+                    url = apiFallbackUrl,
+                    acceptHeader = "application/vnd.github+json",
+                    connectTimeoutMs = checkConnectTimeoutMs,
+                    readTimeoutMs = checkReadTimeoutMs,
+                )
+                winningManifest = UpdateManifestParser.parseGitHubReleaseJson(rawRelease, releasesPageUrl)
+                winningLabel = "GitHub API"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpStatusException) {
+                lastError = e
+                lastMessage = mapHttpError(e.code, e).message
+            } catch (e: SocketTimeoutException) {
+                lastError = e
+                lastMessage = "连接 GitHub API 超时"
+            } catch (e: UnknownHostException) {
+                lastError = e
+                lastMessage = "无法解析 GitHub API 域名"
+            } catch (e: UpdateException) {
+                lastError = e
+                lastMessage = e.message
+            } catch (e: IOException) {
+                lastError = e
+                lastMessage = e.message ?: "网络异常"
+            } catch (e: Exception) {
+                lastError = e
+                lastMessage = e.message ?: "解析发布信息失败"
+            }
+        }
+
+        val manifest = winningManifest ?: run {
+            val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
+            val summary = if (manifestEndpoints.size > 1) {
+                "国内镜像与 GitHub 均连接失败（$detail），请检查网络或前往发布页下载"
+            } else {
+                detail
+            }
+            throw UpdateException(summary, lastError)
         }
 
         if (UpdateManifestParser.isNewerVersion(manifest, currentVersionCode, currentVersionName)) {
-            UpdateCheckResult.UpdateAvailable(manifest)
+            UpdateCheckResult.UpdateAvailable(manifest.copy(sourceLabel = winningLabel))
         } else {
-            UpdateCheckResult.UpToDate(manifest.versionName)
+            UpdateCheckResult.UpToDate(manifest.versionName, sourceLabel = winningLabel)
         }
     }
 
@@ -99,12 +188,15 @@ class AppUpdateClient(
         updatesDir: File,
         onProgress: (DownloadProgress) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        validateUrl(manifest.apkUrl)
-
         if (!updatesDir.exists() && !updatesDir.mkdirs()) {
             throw UpdateException("无法创建更新缓存目录")
         }
         cleanupUpdatesDir(updatesDir)
+
+        val candidates = buildApkCandidates(manifest)
+        if (candidates.isEmpty()) {
+            throw UpdateException("未找到可用的安装包下载地址")
+        }
 
         val partFile = File(updatesDir, PART_FILE_NAME)
         val safeVersion = manifest.versionName
@@ -112,21 +204,108 @@ class AppUpdateClient(
             .ifBlank { "latest" }
         val targetFile = File(updatesDir, "BduJwxt-$safeVersion.apk")
 
-        val connection = try {
-            openValidatedConnection(manifest.apkUrl, acceptHeader = "application/octet-stream")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: HttpStatusException) {
-            throw mapHttpError(e.code, e)
-        } catch (e: UpdateException) {
-            throw e
-        } catch (e: SocketTimeoutException) {
-            throw UpdateException("下载连接超时，请稍后重试", e)
-        } catch (e: UnknownHostException) {
-            throw UpdateException("无法连接下载服务器，请检查网络", e)
-        } catch (e: IOException) {
-            throw UpdateException("下载失败：${e.message ?: "网络异常"}", e)
+        var lastError: Throwable? = null
+        var lastMessage: String? = null
+
+        for (endpoint in candidates) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return@withContext downloadSingleAttempt(
+                    endpoint = endpoint,
+                    manifest = manifest,
+                    partFile = partFile,
+                    targetFile = targetFile,
+                    onProgress = onProgress,
+                )
+            } catch (e: CancellationException) {
+                partFile.delete()
+                throw e
+            } catch (e: UpdateException) {
+                partFile.delete()
+                if (candidates.size == 1) {
+                    throw e
+                }
+                lastError = e
+                lastMessage = e.message
+            } catch (e: HttpStatusException) {
+                partFile.delete()
+                val mapped = mapHttpError(e.code, e)
+                if (candidates.size == 1) {
+                    throw mapped
+                }
+                lastError = mapped
+                lastMessage = mapped.message
+            } catch (e: SocketTimeoutException) {
+                partFile.delete()
+                lastError = e
+                lastMessage = "连接 ${endpoint.label} 下载超时"
+            } catch (e: UnknownHostException) {
+                partFile.delete()
+                lastError = e
+                lastMessage = "无法解析 ${endpoint.label} 域名"
+            } catch (e: IOException) {
+                partFile.delete()
+                lastError = e
+                lastMessage = "下载失败：${e.message ?: "读写异常"}"
+            }
         }
+
+        val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
+        val summary = if (candidates.size > 1) {
+            "所有国内镜像与 GitHub 下载均失败（$detail），请稍后重试或前往发布页下载"
+        } else {
+            detail
+        }
+        throw UpdateException(summary, lastError)
+    }
+
+    private fun buildApkCandidates(manifest: UpdateManifest): List<UpdateEndpoint> {
+        val result = ArrayList<UpdateEndpoint>()
+        val seenUrls = HashSet<String>()
+
+        fun addUnique(label: String, url: String) {
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty() && seenUrls.add(trimmed)) {
+                result.add(UpdateEndpoint(label = label, url = trimmed))
+            }
+        }
+
+        apkMirrorBuilder(manifest).forEach { ep -> addUnique(ep.label, ep.url) }
+        manifest.apkMirrors.forEach { mirrorUrl -> addUnique(labelForHost(mirrorUrl), mirrorUrl) }
+        addUnique(labelForHost(manifest.apkUrl), manifest.apkUrl)
+        return result
+    }
+
+    private fun labelForHost(rawUrl: String): String {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return when {
+            host == "cdn.jsdmirror.com" -> "国内镜像 jsdmirror"
+            host == "gh-proxy.com" -> "国内加速 gh-proxy"
+            host == "ghproxy.net" -> "国内加速 ghproxy.net"
+            host == "fastly.jsdelivr.net" -> "jsDelivr Fastly"
+            host == "testingcf.jsdelivr.net" -> "jsDelivr CF"
+            host == "gcore.jsdelivr.net" -> "jsDelivr Gcore"
+            host == "cdn.jsdelivr.net" -> "jsDelivr CDN"
+            host == "raw.githubusercontent.com" || host == "github.com" -> "GitHub 直连"
+            host.isNotBlank() -> host
+            else -> "镜像源"
+        }
+    }
+
+    private suspend fun downloadSingleAttempt(
+        endpoint: UpdateEndpoint,
+        manifest: UpdateManifest,
+        partFile: File,
+        targetFile: File,
+        onProgress: (DownloadProgress) -> Unit,
+    ): File {
+        validateUrl(endpoint.url)
+        val connection = openValidatedConnection(
+            initialUrl = endpoint.url,
+            acceptHeader = "application/octet-stream",
+            connectTimeoutMs = downloadConnectTimeoutMs,
+            readTimeoutMs = downloadReadTimeoutMs,
+        )
 
         try {
             val statusCode = connection.responseCode
@@ -148,7 +327,7 @@ class AppUpdateClient(
             var lastEmittedBytes = 0L
             var lastEmitTimeMs = 0L
 
-            onProgress(DownloadProgress(0L, expectedTotal))
+            onProgress(DownloadProgress(0L, expectedTotal, endpoint.label))
 
             connection.inputStream.use { input ->
                 FileOutputStream(partFile).use { output ->
@@ -175,14 +354,20 @@ class AppUpdateClient(
                         ) {
                             lastEmittedBytes = downloadedBytes
                             lastEmitTimeMs = nowMs
-                            onProgress(DownloadProgress(downloadedBytes, expectedTotal))
+                            onProgress(DownloadProgress(downloadedBytes, expectedTotal, endpoint.label))
                         }
                     }
                     output.flush()
                 }
             }
 
-            onProgress(DownloadProgress(downloadedBytes, expectedTotal.takeIf { it > 0L } ?: downloadedBytes))
+            onProgress(
+                DownloadProgress(
+                    downloadedBytes = downloadedBytes,
+                    totalBytes = expectedTotal.takeIf { it > 0L } ?: downloadedBytes,
+                    sourceLabel = endpoint.label,
+                ),
+            )
 
             if (headerCaptured < ZIP_MAGIC.size || !headerBytes.contentEquals(ZIP_MAGIC)) {
                 throw UpdateException("下载的文件不是有效的 APK 安装包，可能被网络页面拦截")
@@ -208,26 +393,19 @@ class AppUpdateClient(
             if (!partFile.renameTo(targetFile)) {
                 throw UpdateException("保存已校验的安装包失败")
             }
-            targetFile
-        } catch (e: CancellationException) {
-            partFile.delete()
-            throw e
-        } catch (e: UpdateException) {
-            partFile.delete()
-            throw e
-        } catch (e: SocketTimeoutException) {
-            partFile.delete()
-            throw UpdateException("下载过程中连接超时，请重试", e)
-        } catch (e: IOException) {
-            partFile.delete()
-            throw UpdateException("下载失败：${e.message ?: "读写异常"}", e)
+            return targetFile
         } finally {
             connection.disconnect()
         }
     }
 
-    private fun fetchText(url: String, acceptHeader: String): String {
-        val connection = openValidatedConnection(url, acceptHeader)
+    private fun fetchText(
+        url: String,
+        acceptHeader: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): String {
+        val connection = openValidatedConnection(url, acceptHeader, connectTimeoutMs, readTimeoutMs)
         try {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
@@ -239,7 +417,12 @@ class AppUpdateClient(
         }
     }
 
-    private fun openValidatedConnection(initialUrl: String, acceptHeader: String): HttpURLConnection {
+    private fun openValidatedConnection(
+        initialUrl: String,
+        acceptHeader: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECT_HOPS) {
             validateUrl(currentUrl)
@@ -322,9 +505,9 @@ class AppUpdateClient(
     }
 
     private fun mapHttpError(code: Int, cause: Throwable?): UpdateException = when (code) {
-        HttpURLConnection.HTTP_NOT_FOUND -> UpdateException("暂未在 GitHub Releases 找到已发布的安装包", cause)
-        HttpURLConnection.HTTP_FORBIDDEN, 429 -> UpdateException("GitHub 请求频率受限，请稍后重试或前往发布页下载", cause)
-        in 500..599 -> UpdateException("GitHub 服务暂时异常（HTTP $code），请稍后重试", cause)
+        HttpURLConnection.HTTP_NOT_FOUND -> UpdateException("暂未找到已发布的安装包", cause)
+        HttpURLConnection.HTTP_FORBIDDEN, 429 -> UpdateException("请求频率受限（HTTP $code），请稍后重试", cause)
+        in 500..599 -> UpdateException("更新源暂时异常（HTTP $code）", cause)
         else -> UpdateException("服务器返回异常状态码（HTTP $code）", cause)
     }
 
@@ -349,8 +532,17 @@ class AppUpdateClient(
             "release-assets.githubusercontent.com",
             "raw.githubusercontent.com",
             "codeload.github.com",
+            "cdn.jsdmirror.com",
+            "fastly.jsdelivr.net",
+            "testingcf.jsdelivr.net",
+            "gcore.jsdelivr.net",
+            "cdn.jsdelivr.net",
+            "gh-proxy.com",
+            "ghproxy.net",
         )
 
+        private const val UPDATES_BRANCH = "updates"
+        private const val MANIFEST_FILE = "update-manifest.json"
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
         private val ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
 
@@ -364,10 +556,66 @@ class AppUpdateClient(
         fun forGitHubRepo(owner: String, repo: String): AppUpdateClient {
             val trimmedOwner = owner.trim()
             val trimmedRepo = repo.trim()
+            val rawManifestUrl =
+                "https://raw.githubusercontent.com/$trimmedOwner/$trimmedRepo/$UPDATES_BRANCH/$MANIFEST_FILE"
+            val manifestEndpoints = listOf(
+                UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawManifestUrl"),
+                UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawManifestUrl"),
+                UpdateEndpoint(
+                    "国内镜像 jsdmirror",
+                    "https://cdn.jsdmirror.com/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                ),
+                UpdateEndpoint(
+                    "jsDelivr Fastly",
+                    "https://fastly.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                ),
+                UpdateEndpoint(
+                    "jsDelivr CF",
+                    "https://testingcf.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                ),
+                UpdateEndpoint("GitHub 直连", rawManifestUrl),
+            )
             return AppUpdateClient(
-                manifestUrl = "https://raw.githubusercontent.com/$trimmedOwner/$trimmedRepo/updates/update-manifest.json",
+                manifestEndpoints = manifestEndpoints,
                 apiFallbackUrl = "https://api.github.com/repos/$trimmedOwner/$trimmedRepo/releases/latest",
                 releasesPageUrl = "https://github.com/$trimmedOwner/$trimmedRepo/releases/latest",
+                apkMirrorBuilder = { manifest ->
+                    val fileName = manifest.apkFileName.trim()
+                    val rawApkUrl = if (fileName.isNotEmpty()) {
+                        "https://raw.githubusercontent.com/$trimmedOwner/$trimmedRepo/$UPDATES_BRANCH/$fileName"
+                    } else {
+                        manifest.apkUrl
+                    }
+                    buildList {
+                        if (fileName.isNotEmpty()) {
+                            add(
+                                UpdateEndpoint(
+                                    "国内镜像 jsdmirror",
+                                    "https://cdn.jsdmirror.com/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                ),
+                            )
+                            add(
+                                UpdateEndpoint(
+                                    "jsDelivr Fastly",
+                                    "https://fastly.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                ),
+                            )
+                        }
+                        if (rawApkUrl.startsWith("https://raw.githubusercontent.com/", ignoreCase = true)) {
+                            add(UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawApkUrl"))
+                            add(UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawApkUrl"))
+                        }
+                        if (fileName.isNotEmpty()) {
+                            add(
+                                UpdateEndpoint(
+                                    "jsDelivr CF",
+                                    "https://testingcf.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                ),
+                            )
+                        }
+                        add(UpdateEndpoint("GitHub 直连", rawApkUrl))
+                    }
+                },
             )
         }
     }

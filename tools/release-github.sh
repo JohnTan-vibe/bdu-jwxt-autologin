@@ -59,18 +59,41 @@ cp "$APK_SOURCE" "${TMP_DIR}/${APK_ASSET_NAME}"
 APK_SHA256="$(sha256sum "${TMP_DIR}/${APK_ASSET_NAME}" | awk '{print $1}')"
 APK_SIZE="$(stat -c%s "${TMP_DIR}/${APK_ASSET_NAME}")"
 PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+
 APK_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+MIRROR_JSDMIRROR_APK="https://cdn.jsdmirror.com/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+MIRROR_FASTLY_APK="https://fastly.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+MIRROR_GH_PROXY_APK="https://gh-proxy.com/${APK_URL}"
+MIRROR_GHPROXY_NET_APK="https://ghproxy.net/${APK_URL}"
+MIRROR_CF_APK="https://testingcf.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+
 LATEST_MANIFEST_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${MANIFEST_NAME}"
+MIRROR_GH_PROXY_MANIFEST="https://gh-proxy.com/${LATEST_MANIFEST_URL}"
+MIRROR_JSDMIRROR_MANIFEST="https://cdn.jsdmirror.com/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${MANIFEST_NAME}"
 RELEASE_URL="https://github.com/${REPO_SLUG}/releases/tag/${TAG_NAME}"
 
-python3 - "$TMP_DIR/$MANIFEST_NAME" "$VERSION_CODE" "$VERSION_NAME" "$APK_ASSET_NAME" "$APK_URL" "$APK_SHA256" "$APK_SIZE" "$CHANGELOG" "$PUBLISHED_AT" "$RELEASE_URL" <<'PY'
+python3 - "$TMP_DIR/$MANIFEST_NAME" "$VERSION_CODE" "$VERSION_NAME" "$APK_ASSET_NAME" "$APK_URL" "$APK_SHA256" "$APK_SIZE" "$CHANGELOG" "$PUBLISHED_AT" "$RELEASE_URL" \
+  "$MIRROR_JSDMIRROR_APK" "$MIRROR_FASTLY_APK" "$MIRROR_GH_PROXY_APK" "$MIRROR_GHPROXY_NET_APK" "$MIRROR_CF_APK" <<'PY'
 import json, sys
-out_path, vcode, vname, apk_name, apk_url, sha, size, changelog, published_at, release_url = sys.argv[1:]
+(
+    out_path,
+    vcode,
+    vname,
+    apk_name,
+    apk_url,
+    sha,
+    size,
+    changelog,
+    published_at,
+    release_url,
+    *mirrors,
+) = sys.argv[1:]
 payload = {
     "versionCode": int(vcode),
     "versionName": vname,
     "apkFileName": apk_name,
     "apkUrl": apk_url,
+    "apkMirrors": mirrors,
     "sha256": sha,
     "sizeBytes": int(size),
     "changelog": changelog,
@@ -112,14 +135,19 @@ else
   git -C "$UPDATES_REPO" push -u origin "$UPDATES_BRANCH"
 fi
 
+echo "==> Purging jsDelivr cache for ${MANIFEST_NAME}"
+curl -fsS --max-time 10 "https://purge.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${MANIFEST_NAME}" >/dev/null || true
+
 RELEASE_NOTES="$(cat <<EOF
 ## 更新内容
 
 ${CHANGELOG}
 
-## 下载与校验
+## 下载与校验（免代理国内直链优先）
 
-- **APK 直链下载**：[${APK_ASSET_NAME}](${APK_URL})
+- **国内镜像 jsdmirror**：[${APK_ASSET_NAME}](${MIRROR_JSDMIRROR_APK})
+- **国内加速 gh-proxy**：[${APK_ASSET_NAME}](${MIRROR_GH_PROXY_APK})
+- **GitHub 直链**：[${APK_ASSET_NAME}](${APK_URL})
 - **版本清单**：[update-manifest.json](${LATEST_MANIFEST_URL})
 - **文件大小**：${APK_SIZE} 字节
 - **SHA-256**：\`${APK_SHA256}\`
@@ -142,27 +170,38 @@ else
     --latest
 fi
 
-echo "==> Verifying live unauthenticated manifest: ${LATEST_MANIFEST_URL}"
-FETCHED_OK=0
-for attempt in 1 2 3 4 5; do
-  if FETCHED="$(curl -fsSL -H "Cache-Control: no-cache" "${LATEST_MANIFEST_URL}?t=$(date +%s)" 2>/dev/null)"; then
-    FETCHED_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<<"$FETCHED")"
-    if [[ "$FETCHED_SHA" == "$APK_SHA256" ]]; then
-      FETCHED_OK=1
-      break
+verify_manifest() {
+  local label="$1"
+  local url="$2"
+  local ok=0
+  for attempt in 1 2 3 4 5; do
+    if FETCHED="$(curl -fsSL -H "Cache-Control: no-cache" "${url}?t=$(date +%s)" 2>/dev/null)"; then
+      FETCHED_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<<"$FETCHED" 2>/dev/null || true)"
+      if [[ "$FETCHED_SHA" == "$APK_SHA256" ]]; then
+        ok=1
+        break
+      fi
     fi
+    sleep 2
+  done
+  if [[ "$ok" -eq 1 ]]; then
+    echo "    [OK]   ${label}: ${url}"
+    return 0
+  else
+    echo "    [WARN] ${label}: manifest not yet matched at ${url}" >&2
+    return 1
   fi
-  sleep 2
-done
+}
 
-if [[ "$FETCHED_OK" -ne 1 ]]; then
-  echo "Warning: latest manifest verification did not match expected SHA-256 yet." >&2
-  exit 1
-fi
+echo "==> Verifying live unauthenticated manifests"
+verify_manifest "GitHub 直连" "$LATEST_MANIFEST_URL"
+verify_manifest "gh-proxy" "$MIRROR_GH_PROXY_MANIFEST" || true
+verify_manifest "jsdmirror" "$MIRROR_JSDMIRROR_MANIFEST" || true
 
 echo "==> Release ${TAG_NAME} verified successfully!"
-echo "    Release URL:  ${RELEASE_URL}"
-echo "    Manifest URL: ${LATEST_MANIFEST_URL}"
-echo "    APK URL:      ${APK_URL}"
-echo "    APK SHA-256:  ${APK_SHA256}"
-echo "    APK Size:     ${APK_SIZE} bytes"
+echo "    Release URL:    ${RELEASE_URL}"
+echo "    jsdmirror APK:  ${MIRROR_JSDMIRROR_APK}"
+echo "    gh-proxy APK:   ${MIRROR_GH_PROXY_APK}"
+echo "    GitHub APK:     ${APK_URL}"
+echo "    APK SHA-256:    ${APK_SHA256}"
+echo "    APK Size:       ${APK_SIZE} bytes"

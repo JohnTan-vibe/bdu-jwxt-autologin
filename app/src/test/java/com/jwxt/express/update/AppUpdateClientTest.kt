@@ -155,7 +155,7 @@ class AppUpdateClientTest {
         respond("/manifest.json", 200, manifest)
 
         val result = newClient().checkForUpdate(currentVersionCode = 3, currentVersionName = "1.2.0")
-        assertEquals(UpdateCheckResult.UpToDate("1.2.0"), result)
+        assertEquals(UpdateCheckResult.UpToDate("1.2.0", sourceLabel = "GitHub 直连"), result)
     }
 
     @Test
@@ -331,12 +331,91 @@ class AppUpdateClientTest {
     }
 
     @Test
+    fun checkForUpdate_failsOverWhenFirstMirrorReturns503() = runTest {
+        respond("/mirror-503.json", 503, ByteArray(0))
+        val validManifest = """
+            {
+              "versionCode": 5,
+              "versionName": "1.2.2",
+              "apkUrl": "$baseUrl/BduJwxt-1.2.2.apk"
+            }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        respond("/mirror-ok.json", 200, validManifest)
+
+        val multiClient = AppUpdateClient(
+            manifestEndpoints = listOf(
+                UpdateEndpoint("国内加速 gh-proxy", "$baseUrl/mirror-503.json"),
+                UpdateEndpoint("国内镜像 jsdmirror", "$baseUrl/mirror-ok.json"),
+            ),
+            apiFallbackUrl = null,
+            releasesPageUrl = "$baseUrl/releases/latest",
+            allowedHosts = setOf("127.0.0.1"),
+            requireHttps = false,
+            checkConnectTimeoutMs = 5_000,
+            checkReadTimeoutMs = 5_000,
+        )
+
+        val result = multiClient.checkForUpdate(currentVersionCode = 4, currentVersionName = "1.2.1")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val available = result as UpdateCheckResult.UpdateAvailable
+        assertEquals("1.2.2", available.manifest.versionName)
+        assertEquals("国内镜像 jsdmirror", available.manifest.sourceLabel)
+    }
+
+    @Test
+    fun downloadApk_failsOverWhenFirstMirror503OrHtmlAndSucceedsOnThird() = runTest {
+        val validPayload = ByteArray(128 * 1024) { idx -> (idx % 251).toByte() }
+        validPayload[0] = 0x50
+        validPayload[1] = 0x4B
+        validPayload[2] = 0x03
+        validPayload[3] = 0x04
+        val validSha = sha256Hex(validPayload)
+
+        respond("/apk-503.apk", 503, ByteArray(0))
+        respond("/apk-html.apk", 200, "<html>503 gateway</html>".toByteArray(Charsets.UTF_8), "text/html")
+        respond("/apk-ok.apk", 200, validPayload, "application/octet-stream")
+
+        val manifest = UpdateManifest(
+            versionCode = 5,
+            versionName = "1.2.2",
+            apkFileName = "BduJwxt-1.2.2.apk",
+            apkUrl = "$baseUrl/apk-ok.apk",
+            sha256 = validSha,
+            sizeBytes = validPayload.size.toLong(),
+            changelog = "",
+            publishedAt = "",
+            releaseUrl = "$baseUrl/releases/latest",
+            apkMirrors = listOf("$baseUrl/apk-503.apk", "$baseUrl/apk-html.apk", "$baseUrl/apk-ok.apk"),
+        )
+        val updatesDir = File(tempDir, "updates")
+        val seenLabels = mutableSetOf<String>()
+
+        val file = newClient().downloadApk(manifest, updatesDir) { progress ->
+            if (progress.sourceLabel.isNotBlank()) seenLabels.add(progress.sourceLabel)
+        }
+        assertTrue(file.isFile)
+        assertEquals(validPayload.size.toLong(), file.length())
+        assertEquals("BduJwxt-1.2.2.apk", file.name)
+        assertTrue(seenLabels.isNotEmpty())
+    }
+
+    @Test
     fun forGitHubRepo_usesAllowedHostsAndReleasesPage() {
         val client = AppUpdateClient.forGitHubRepo("JohnTan-vibe", "bdu-jwxt-autologin")
         assertEquals(
             "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/latest",
             client.releasesPageUrl,
         )
-        assertTrue(AppUpdateClient.DEFAULT_ALLOWED_HOSTS.contains("raw.githubusercontent.com"))
+        val requiredHosts = listOf(
+            "raw.githubusercontent.com",
+            "cdn.jsdmirror.com",
+            "gh-proxy.com",
+            "ghproxy.net",
+            "fastly.jsdelivr.net",
+            "testingcf.jsdelivr.net",
+        )
+        for (host in requiredHosts) {
+            assertTrue("Missing allowed host: $host", AppUpdateClient.DEFAULT_ALLOWED_HOSTS.contains(host))
+        }
     }
 }

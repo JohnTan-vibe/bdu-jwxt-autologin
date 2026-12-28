@@ -22,7 +22,13 @@ class UpdateManifestParserTest {
               "sizeBytes": 16777216,
               "changelog": "优化跳转稳定性",
               "publishedAt": "2026-12-28T15:00:00Z",
-              "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.3.0"
+              "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.3.0",
+              "apkMirrors": [
+                "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.3.0.apk",
+                "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.3.0.apk",
+                "javascript:alert(1)",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.3.0.apk"
+              ]
             }
         """.trimIndent()
 
@@ -37,6 +43,13 @@ class UpdateManifestParserTest {
         assertEquals(
             "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.3.0",
             parsed.releaseUrl,
+        )
+        assertEquals(
+            listOf(
+                "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.3.0.apk",
+                "https://gh-proxy.com/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.3.0.apk",
+            ),
+            parsed.apkMirrors,
         )
     }
 

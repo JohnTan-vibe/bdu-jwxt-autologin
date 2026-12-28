@@ -17,6 +17,8 @@ data class UpdateManifest(
     val changelog: String,
     val publishedAt: String,
     val releaseUrl: String,
+    val apkMirrors: List<String> = emptyList(),
+    val sourceLabel: String = "",
 )
 
 /**
@@ -89,6 +91,18 @@ object UpdateManifestParser {
             .takeIf { isValidHttpUrl(it) }
             ?: fallbackReleaseUrl
 
+        val apkMirrors = buildList {
+            val mirrorsArray = root.optJSONArray("apkMirrors")
+            if (mirrorsArray != null) {
+                for (i in 0 until mirrorsArray.length()) {
+                    val candidate = mirrorsArray.optString(i).trim()
+                    if (isValidHttpUrl(candidate) && candidate !in this) {
+                        add(candidate)
+                    }
+                }
+            }
+        }
+
         return UpdateManifest(
             versionCode = versionCode,
             versionName = versionName,
@@ -99,6 +113,7 @@ object UpdateManifestParser {
             changelog = changelog,
             publishedAt = publishedAt,
             releaseUrl = releaseUrl,
+            apkMirrors = apkMirrors,
         )
     }
 
