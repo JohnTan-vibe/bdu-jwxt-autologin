@@ -194,7 +194,7 @@ class AppUpdateClient(
         if (resolved == null) {
             val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
             val summary = if (manifestEndpoints.size > 1) {
-                "GitHub 本源与国内镜像均连接失败（$detail），请检查网络或前往发布页下载"
+                "检查更新失败（$detail），请检查网络或前往发布页下载"
             } else {
                 detail
             }
@@ -390,7 +390,7 @@ class AppUpdateClient(
                 DownloadProgress(
                     downloadedBytes = 0L,
                     totalBytes = manifest.sizeBytes,
-                    sourceLabel = "正在并发测速选源…",
+                    sourceLabel = "",
                     probing = true,
                 ),
             )
@@ -439,11 +439,11 @@ class AppUpdateClient(
             } catch (e: SocketTimeoutException) {
                 partFile.delete()
                 lastError = e
-                lastMessage = "连接 ${ranked.endpoint.label} 下载超时"
+                lastMessage = "下载超时"
             } catch (e: UnknownHostException) {
                 partFile.delete()
                 lastError = e
-                lastMessage = "无法解析 ${ranked.endpoint.label} 域名"
+                lastMessage = "无法连接更新服务器"
             } catch (e: IOException) {
                 partFile.delete()
                 lastError = e
@@ -453,7 +453,7 @@ class AppUpdateClient(
 
         val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
         val summary = if (candidates.size > 1) {
-            "所有更新源下载均失败（$detail），请稍后重试或前往发布页下载"
+            "下载失败（$detail），请稍后重试或前往发布页下载"
         } else {
             detail
         }

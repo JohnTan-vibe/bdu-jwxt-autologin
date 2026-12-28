@@ -60,12 +60,39 @@ APK_SHA256="$(sha256sum "${TMP_DIR}/${APK_ASSET_NAME}" | awk '{print $1}')"
 APK_SIZE="$(stat -c%s "${TMP_DIR}/${APK_ASSET_NAME}")"
 PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
 
-APK_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${APK_ASSET_NAME}"
-MIRROR_JSDMIRROR_APK="https://cdn.jsdmirror.com/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
-MIRROR_FASTLY_APK="https://fastly.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+echo "==> Preparing branch '${UPDATES_BRANCH}' and committing ${APK_ASSET_NAME}"
+UPDATES_REPO="${TMP_DIR}/updates-repo"
+if git ls-remote --heads "$REPO_URL" "$UPDATES_BRANCH" | grep -q "refs/heads/${UPDATES_BRANCH}"; then
+  git clone --depth 1 --branch "$UPDATES_BRANCH" "$REPO_URL" "$UPDATES_REPO"
+else
+  mkdir -p "$UPDATES_REPO"
+  git -C "$UPDATES_REPO" init -b "$UPDATES_BRANCH"
+  git -C "$UPDATES_REPO" remote add origin "$REPO_URL"
+fi
+
+GIT_USER_NAME="$(git config --get user.name || git config --global --get user.name || true)"
+GIT_USER_EMAIL="$(git config --get user.email || git config --global --get user.email || true)"
+if [[ -n "$GIT_USER_NAME" ]]; then
+  git -C "$UPDATES_REPO" config user.name "$GIT_USER_NAME"
+fi
+if [[ -n "$GIT_USER_EMAIL" ]]; then
+  git -C "$UPDATES_REPO" config user.email "$GIT_USER_EMAIL"
+fi
+
+rm -f "${UPDATES_REPO}"/BduJwxt-*.apk
+cp "${TMP_DIR}/${APK_ASSET_NAME}" "${UPDATES_REPO}/${APK_ASSET_NAME}"
+git -C "$UPDATES_REPO" add -A
+if ! git -C "$UPDATES_REPO" diff --cached --quiet; then
+  git -C "$UPDATES_REPO" commit -m "release: apk ${TAG_NAME} (Build ${VERSION_CODE})"
+fi
+APK_COMMIT_SHA="$(git -C "$UPDATES_REPO" rev-parse HEAD)"
+
+APK_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${APK_COMMIT_SHA}/${APK_ASSET_NAME}"
+MIRROR_JSDMIRROR_APK="https://cdn.jsdmirror.com/gh/${REPO_SLUG}@${APK_COMMIT_SHA}/${APK_ASSET_NAME}"
+MIRROR_FASTLY_APK="https://fastly.jsdelivr.net/gh/${REPO_SLUG}@${APK_COMMIT_SHA}/${APK_ASSET_NAME}"
 MIRROR_GH_PROXY_APK="https://gh-proxy.com/${APK_URL}"
 MIRROR_GHPROXY_NET_APK="https://ghproxy.net/${APK_URL}"
-MIRROR_CF_APK="https://testingcf.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+MIRROR_CF_APK="https://testingcf.jsdelivr.net/gh/${REPO_SLUG}@${APK_COMMIT_SHA}/${APK_ASSET_NAME}"
 
 LATEST_MANIFEST_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${MANIFEST_NAME}"
 MIRROR_GH_PROXY_MANIFEST="https://gh-proxy.com/${LATEST_MANIFEST_URL}"
@@ -105,54 +132,23 @@ with open(out_path, "w", encoding="utf-8") as f:
     f.write("\n")
 PY
 
-echo "==> Publishing ${APK_ASSET_NAME} and ${MANIFEST_NAME} to branch '${UPDATES_BRANCH}'"
-UPDATES_REPO="${TMP_DIR}/updates-repo"
-if git ls-remote --heads "$REPO_URL" "$UPDATES_BRANCH" | grep -q "refs/heads/${UPDATES_BRANCH}"; then
-  git clone --depth 1 --branch "$UPDATES_BRANCH" "$REPO_URL" "$UPDATES_REPO"
-else
-  mkdir -p "$UPDATES_REPO"
-  git -C "$UPDATES_REPO" init -b "$UPDATES_BRANCH"
-  git -C "$UPDATES_REPO" remote add origin "$REPO_URL"
-fi
-
-GIT_USER_NAME="$(git config --get user.name || git config --global --get user.name || true)"
-GIT_USER_EMAIL="$(git config --get user.email || git config --global --get user.email || true)"
-if [[ -n "$GIT_USER_NAME" ]]; then
-  git -C "$UPDATES_REPO" config user.name "$GIT_USER_NAME"
-fi
-if [[ -n "$GIT_USER_EMAIL" ]]; then
-  git -C "$UPDATES_REPO" config user.email "$GIT_USER_EMAIL"
-fi
-
-rm -f "${UPDATES_REPO}"/BduJwxt-*.apk
-cp "${TMP_DIR}/${APK_ASSET_NAME}" "${UPDATES_REPO}/${APK_ASSET_NAME}"
+echo "==> Publishing ${MANIFEST_NAME} to branch '${UPDATES_BRANCH}' (APK commit ${APK_COMMIT_SHA})"
 cp "${TMP_DIR}/${MANIFEST_NAME}" "${UPDATES_REPO}/${MANIFEST_NAME}"
 git -C "$UPDATES_REPO" add -A
 if git -C "$UPDATES_REPO" diff --cached --quiet; then
   echo "==> Branch '${UPDATES_BRANCH}' already up to date."
 else
   git -C "$UPDATES_REPO" commit -m "release: 保院教务系统 ${TAG_NAME} (Build ${VERSION_CODE})"
-  git -C "$UPDATES_REPO" push -u origin "$UPDATES_BRANCH"
 fi
+git -C "$UPDATES_REPO" push -u origin "$UPDATES_BRANCH"
 
 echo "==> Purging jsDelivr cache for ${MANIFEST_NAME}"
 curl -fsS --max-time 10 "https://purge.jsdelivr.net/gh/${REPO_SLUG}@${UPDATES_BRANCH}/${MANIFEST_NAME}" >/dev/null || true
 
 RELEASE_NOTES="$(cat <<EOF
-## 更新内容
-
 ${CHANGELOG}
 
-## 下载与校验（免代理国内直链优先）
-
-- **国内镜像 jsdmirror**：[${APK_ASSET_NAME}](${MIRROR_JSDMIRROR_APK})
-- **国内加速 gh-proxy**：[${APK_ASSET_NAME}](${MIRROR_GH_PROXY_APK})
-- **GitHub 直链**：[${APK_ASSET_NAME}](${APK_URL})
-- **版本清单**：[update-manifest.json](${LATEST_MANIFEST_URL})
-- **文件大小**：${APK_SIZE} 字节
-- **SHA-256**：\`${APK_SHA256}\`
-
-> 说明：与历史版本使用同一签名证书与包名（\`com.jwxt.express\`），直接覆盖安装即可完整保留现有 WebView Cookie 与本地登录配置。
+下载：[${APK_ASSET_NAME}](${MIRROR_JSDMIRROR_APK})（覆盖安装保留登录状态）
 EOF
 )"
 
@@ -198,10 +194,24 @@ verify_manifest "GitHub 直连" "$LATEST_MANIFEST_URL"
 verify_manifest "gh-proxy" "$MIRROR_GH_PROXY_MANIFEST" || true
 verify_manifest "jsdmirror" "$MIRROR_JSDMIRROR_MANIFEST" || true
 
+echo "==> Verifying commit-pinned APK Range probe on jsdmirror"
+PROBE_STATUS="000"
+for attempt in 1 2 3 4 5; do
+  PROBE_STATUS="$(curl -fsSL -r 0-3 -o /dev/null -w "%{http_code}" --max-time 10 "$MIRROR_JSDMIRROR_APK" 2>/dev/null || echo "000")"
+  if [[ "$PROBE_STATUS" == "206" ]]; then
+    break
+  fi
+  sleep 2
+done
+if [[ "$PROBE_STATUS" != "206" ]]; then
+  echo "    [FAIL] jsdmirror commit-pinned probe returned HTTP ${PROBE_STATUS}: ${MIRROR_JSDMIRROR_APK}" >&2
+  exit 1
+fi
+echo "    [OK]   jsdmirror Range 0-3 -> HTTP ${PROBE_STATUS}: ${MIRROR_JSDMIRROR_APK}"
+
 echo "==> Release ${TAG_NAME} verified successfully!"
 echo "    Release URL:    ${RELEASE_URL}"
-echo "    jsdmirror APK:  ${MIRROR_JSDMIRROR_APK}"
-echo "    gh-proxy APK:   ${MIRROR_GH_PROXY_APK}"
-echo "    GitHub APK:     ${APK_URL}"
+echo "    APK URL:        ${MIRROR_JSDMIRROR_APK}"
+echo "    APK Commit:     ${APK_COMMIT_SHA}"
 echo "    APK SHA-256:    ${APK_SHA256}"
 echo "    APK Size:       ${APK_SIZE} bytes"

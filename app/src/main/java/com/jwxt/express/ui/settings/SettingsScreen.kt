@@ -724,22 +724,13 @@ private fun AppUpdateSection(
         updateState is AppUpdateUiState.NeedsInstallPermission
 
     val statusText: String = when (updateState) {
-        AppUpdateUiState.Idle -> "仅在手动点击时检查更新；自动并发测速路由 GitHub 本源与国内镜像，覆盖安装保留 Cookie 与配置。"
-        AppUpdateUiState.Checking -> "正在并发测速 GitHub 本源与国内镜像…"
-        is AppUpdateUiState.UpToDate -> {
-            val viaSuffix = when {
-                updateState.sourceLabel.isNotBlank() && updateState.latencyMs != null ->
-                    "（${updateState.sourceLabel} · ${updateState.latencyMs} ms）"
-                updateState.sourceLabel.isNotBlank() ->
-                    "（${updateState.sourceLabel}）"
-                else -> ""
-            }
-            "当前已是最新版本 v${updateState.latestVersionName}$viaSuffix。"
-        }
+        AppUpdateUiState.Idle -> "仅在手动点击时检查更新，覆盖安装保留 Cookie 与配置。"
+        AppUpdateUiState.Checking -> "正在检查更新…"
+        is AppUpdateUiState.UpToDate -> "当前已是最新版本 v${updateState.latestVersionName}。"
         is AppUpdateUiState.Available -> "发现新版本 v${updateState.manifest.versionName}，点击查看更新说明并下载。"
         is AppUpdateUiState.Downloading -> when {
-            updateState.probing -> "正在并发测速选最快的下载源…"
-            updateState.verifying -> "正在校验安装包完整性（SHA-256）…"
+            updateState.probing -> "正在准备下载…"
+            updateState.verifying -> "正在校验安装包…"
             else -> {
                 val done = UpdateManifestParser.formatFileSize(updateState.downloadedBytes)
                 val total = if (updateState.totalBytes > 0L) {
@@ -747,14 +738,7 @@ private fun AppUpdateSection(
                 } else {
                     ""
                 }
-                val sourcePrefix = when {
-                    updateState.sourceLabel.isNotBlank() && updateState.latencyMs != null ->
-                        "${updateState.sourceLabel}（${updateState.latencyMs} ms）· "
-                    updateState.sourceLabel.isNotBlank() ->
-                        "${updateState.sourceLabel} · "
-                    else -> ""
-                }
-                "${sourcePrefix}正在下载 v${updateState.manifest.versionName}：$done$total"
+                "正在下载 v${updateState.manifest.versionName}：$done$total"
             }
         }
         is AppUpdateUiState.ReadyToInstall -> "v${updateState.manifest.versionName} 已下载并通过校验，可立即覆盖安装。"
@@ -805,7 +789,7 @@ private fun AppUpdateSection(
                         color = colorScheme.onSurface,
                     )
                     Text(
-                        text = "Build $appVersionCode · 全源并发测速自动路由",
+                        text = "Build $appVersionCode",
                         style = MaterialTheme.typography.bodySmall.tabular(),
                         color = colorScheme.onSurfaceVariant,
                     )
@@ -942,16 +926,6 @@ private fun UpdateChannelDialog(
             if (isNotEmpty()) append(" · ")
             append(UpdateManifestParser.formatFileSize(manifest.sizeBytes))
         }
-        if (manifest.sourceLabel.isNotBlank()) {
-            if (isNotEmpty()) append(" · ")
-            append("经由 ")
-            append(manifest.sourceLabel)
-            if (manifest.sourceLatencyMs != null) {
-                append(" ")
-                append(manifest.sourceLatencyMs)
-                append(" ms")
-            }
-        }
     }
 
     AlertDialog(
@@ -1042,23 +1016,16 @@ private fun UpdateChannelDialog(
                                 )
                             }
                             val progressLabel = when {
-                                updateState.probing -> "正在并发测速选最快的下载源…"
-                                updateState.verifying -> "正在校验 SHA-256 指纹…"
+                                updateState.probing -> "正在准备下载…"
+                                updateState.verifying -> "正在校验安装包…"
                                 else -> {
                                     val done = UpdateManifestParser.formatFileSize(updateState.downloadedBytes)
-                                    val sourcePrefix = when {
-                                        updateState.sourceLabel.isNotBlank() && updateState.latencyMs != null ->
-                                            "${updateState.sourceLabel}（${updateState.latencyMs} ms）· "
-                                        updateState.sourceLabel.isNotBlank() ->
-                                            "${updateState.sourceLabel} · "
-                                        else -> ""
-                                    }
                                     if (hasTotal) {
                                         val total = UpdateManifestParser.formatFileSize(updateState.totalBytes)
                                         val percent = (progress!! * 100f).toInt()
-                                        "${sourcePrefix}已下载 $done / $total（$percent%）"
+                                        "已下载 $done / $total（$percent%）"
                                     } else {
-                                        "${sourcePrefix}已下载 $done"
+                                        "已下载 $done"
                                     }
                                 }
                             }
