@@ -1,11 +1,11 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
-  "apkFileName": "BduJwxt-1.2.0.apk",
-  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.0.apk",
-  "sha256": "b54e6c85c7bb74cdecd7a8ea0261fbe2e4d271fd273798b53703f83cfb699900",
-  "sizeBytes": 16771054,
-  "changelog": "- 应用显示名称更新为「保院教务系统」（保持包名与签名证书不变，可直接覆盖升级保留全部 Cookie 与本地配置）\n- 新增 GitHub 应用内更新通道：设置页手动点击「检查更新」即可校验 SHA-256 并下载安装\n- 安装前自动刷写 WebView Cookie，支持 Android 8+ 未知来源安装权限引导与下载进度/取消控制",
-  "publishedAt": "2026-12-28T14:49:35Z",
-  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.0"
+  "versionCode": 4,
+  "versionName": "1.2.1",
+  "apkFileName": "BduJwxt-1.2.1.apk",
+  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.1.apk",
+  "sha256": "7613bc297c6b0389e568860632d5205b2ccb6f795e36cb1aa55b199245d23d0c",
+  "sizeBytes": 16748355,
+  "changelog": "- 旧版升级及新安装默认自动填入目标入口「新教务系统-师生端」（设置页清空并保存可关闭）\n- 加固 Wengine WebVPN 嵌套卡片点击冒泡、全半角破折号匹配、window.open 拦截与同源 data-url 兜底跳转\n- 修复 WebChromeClient onCreateWindow 遇到 about:blank 提前销毁临时窗口导致的新窗口跳转失效问题\n- 自动登录诊断面板新增自动进入实时状态显示",
+  "publishedAt": "2026-12-28T15:05:00Z",
+  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.1"
 }
