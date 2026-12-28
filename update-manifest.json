@@ -1,11 +1,18 @@
 {
-  "versionCode": 4,
-  "versionName": "1.2.1",
-  "apkFileName": "BduJwxt-1.2.1.apk",
-  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.1.apk",
-  "sha256": "7613bc297c6b0389e568860632d5205b2ccb6f795e36cb1aa55b199245d23d0c",
+  "versionCode": 5,
+  "versionName": "1.2.2",
+  "apkFileName": "BduJwxt-1.2.2.apk",
+  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
+  "apkMirrors": [
+    "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk",
+    "https://fastly.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
+    "https://ghproxy.net/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
+    "https://testingcf.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk"
+  ],
+  "sha256": "d48926db92dc87d6c783df1202b438677ab358e18182231c53d7b96bbbbc7e96",
   "sizeBytes": 16748355,
-  "changelog": "- 旧版升级及新安装默认自动填入目标入口「新教务系统-师生端」（设置页清空并保存可关闭）\n- 加固 Wengine WebVPN 嵌套卡片点击冒泡、全半角破折号匹配、window.open 拦截与同源 data-url 兜底跳转\n- 修复 WebChromeClient onCreateWindow 遇到 about:blank 提前销毁临时窗口导致的新窗口跳转失效问题\n- 自动登录诊断面板新增自动进入实时状态显示",
-  "publishedAt": "2026-12-28T15:05:00Z",
-  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.1"
+  "changelog": "- 应用内更新接入国内免代理直连镜像源（gh-proxy、ghproxy.net、jsdmirror、jsDelivr）与自动 503/超时容灾切换\n- 设置页与下载进度条实时显示当前使用的更新源，全程强制 HTTPS 白名单、PK 文件头与 SHA-256 完整性校验\n- 完整保留 v1.2.1 的 WebVPN 自动进入「新教务系统-师生端」默认迁移及 Wengine 卡片点击加固\n- 同步支持同签名原地覆盖升级，保留全部 Cookie 与本地配置",
+  "publishedAt": "2026-12-28T15:51:53Z",
+  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.2"
 }
