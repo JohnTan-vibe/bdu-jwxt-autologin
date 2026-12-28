@@ -1,0 +1,11 @@
+{
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "apkFileName": "BduJwxt-1.2.0.apk",
+  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.0.apk",
+  "sha256": "b54e6c85c7bb74cdecd7a8ea0261fbe2e4d271fd273798b53703f83cfb699900",
+  "sizeBytes": 16771054,
+  "changelog": "- 应用显示名称更新为「保院教务系统」（保持包名与签名证书不变，可直接覆盖升级保留全部 Cookie 与本地配置）\n- 新增 GitHub 应用内更新通道：设置页手动点击「检查更新」即可校验 SHA-256 并下载安装\n- 安装前自动刷写 WebView Cookie，支持 Android 8+ 未知来源安装权限引导与下载进度/取消控制",
+  "publishedAt": "2026-12-28T14:49:35Z",
+  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.0"
+}
