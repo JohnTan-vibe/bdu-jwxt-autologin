@@ -31,4 +31,4 @@ node tools/js-e2e-tests/run-e2e.mjs
 ./tools/release-github.sh "更新说明"
 ```
 
-脚本会自动完成构建、测试、Lint、签名证书一致性校验、生成 `update-manifest.json` 并发布到 GitHub Releases，同时校验公开直链可正常下载。
+脚本会自动完成构建、测试、Lint、签名证书一致性校验，将安装包与 `update-manifest.json` 推送至独立的 `updates` 分支（保持 `main` 分支仅含源码），同步创建/更新 GitHub Release 说明页，并校验公开直链可正常下载。

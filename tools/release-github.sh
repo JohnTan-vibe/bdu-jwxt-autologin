@@ -4,6 +4,8 @@ set -euo pipefail
 REPO_OWNER="JohnTan-vibe"
 REPO_NAME="bdu-jwxt-autologin"
 REPO_SLUG="${REPO_OWNER}/${REPO_NAME}"
+REPO_URL="https://github.com/${REPO_SLUG}.git"
+UPDATES_BRANCH="updates"
 EXPECTED_CERT_SHA256="ef4ec54959ad9cec6e94414415125c3c368018b8dc17f0f48679f680d924b449"
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,6 +28,9 @@ TAG_NAME="v${VERSION_NAME}"
 APK_ASSET_NAME="BduJwxt-${VERSION_NAME}.apk"
 APK_SOURCE="app/build/outputs/apk/debug/app-debug.apk"
 MANIFEST_NAME="update-manifest.json"
+
+echo "==> Verifying GitHub CLI auth"
+gh auth status >/dev/null
 
 echo "==> Building and verifying ${TAG_NAME} (Build ${VERSION_CODE})"
 ./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug --no-daemon
@@ -54,7 +59,8 @@ cp "$APK_SOURCE" "${TMP_DIR}/${APK_ASSET_NAME}"
 APK_SHA256="$(sha256sum "${TMP_DIR}/${APK_ASSET_NAME}" | awk '{print $1}')"
 APK_SIZE="$(stat -c%s "${TMP_DIR}/${APK_ASSET_NAME}")"
 PUBLISHED_AT="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/${APK_ASSET_NAME}"
+APK_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${APK_ASSET_NAME}"
+LATEST_MANIFEST_URL="https://raw.githubusercontent.com/${REPO_SLUG}/${UPDATES_BRANCH}/${MANIFEST_NAME}"
 RELEASE_URL="https://github.com/${REPO_SLUG}/releases/tag/${TAG_NAME}"
 
 python3 - "$TMP_DIR/$MANIFEST_NAME" "$VERSION_CODE" "$VERSION_NAME" "$APK_ASSET_NAME" "$APK_URL" "$APK_SHA256" "$APK_SIZE" "$CHANGELOG" "$PUBLISHED_AT" "$RELEASE_URL" <<'PY'
@@ -76,25 +82,70 @@ with open(out_path, "w", encoding="utf-8") as f:
     f.write("\n")
 PY
 
-echo "==> Publishing GitHub Release ${TAG_NAME} to ${REPO_SLUG}"
+echo "==> Publishing ${APK_ASSET_NAME} and ${MANIFEST_NAME} to branch '${UPDATES_BRANCH}'"
+UPDATES_REPO="${TMP_DIR}/updates-repo"
+if git ls-remote --heads "$REPO_URL" "$UPDATES_BRANCH" | grep -q "refs/heads/${UPDATES_BRANCH}"; then
+  git clone --depth 1 --branch "$UPDATES_BRANCH" "$REPO_URL" "$UPDATES_REPO"
+else
+  mkdir -p "$UPDATES_REPO"
+  git -C "$UPDATES_REPO" init -b "$UPDATES_BRANCH"
+  git -C "$UPDATES_REPO" remote add origin "$REPO_URL"
+fi
+
+GIT_USER_NAME="$(git config --get user.name || git config --global --get user.name || true)"
+GIT_USER_EMAIL="$(git config --get user.email || git config --global --get user.email || true)"
+if [[ -n "$GIT_USER_NAME" ]]; then
+  git -C "$UPDATES_REPO" config user.name "$GIT_USER_NAME"
+fi
+if [[ -n "$GIT_USER_EMAIL" ]]; then
+  git -C "$UPDATES_REPO" config user.email "$GIT_USER_EMAIL"
+fi
+
+rm -f "${UPDATES_REPO}"/BduJwxt-*.apk
+cp "${TMP_DIR}/${APK_ASSET_NAME}" "${UPDATES_REPO}/${APK_ASSET_NAME}"
+cp "${TMP_DIR}/${MANIFEST_NAME}" "${UPDATES_REPO}/${MANIFEST_NAME}"
+git -C "$UPDATES_REPO" add -A
+if git -C "$UPDATES_REPO" diff --cached --quiet; then
+  echo "==> Branch '${UPDATES_BRANCH}' already up to date."
+else
+  git -C "$UPDATES_REPO" commit -m "release: 保院教务系统 ${TAG_NAME} (Build ${VERSION_CODE})"
+  git -C "$UPDATES_REPO" push -u origin "$UPDATES_BRANCH"
+fi
+
+RELEASE_NOTES="$(cat <<EOF
+## 更新内容
+
+${CHANGELOG}
+
+## 下载与校验
+
+- **APK 直链下载**：[${APK_ASSET_NAME}](${APK_URL})
+- **版本清单**：[update-manifest.json](${LATEST_MANIFEST_URL})
+- **文件大小**：${APK_SIZE} 字节
+- **SHA-256**：\`${APK_SHA256}\`
+
+> 说明：与历史版本使用同一签名证书与包名（\`com.jwxt.express\`），直接覆盖安装即可完整保留现有 WebView Cookie 与本地登录配置。
+EOF
+)"
+
+echo "==> Publishing GitHub Release notes ${TAG_NAME} (no binary upload)"
 if gh release view "$TAG_NAME" -R "$REPO_SLUG" >/dev/null 2>&1; then
-  gh release upload "$TAG_NAME" -R "$REPO_SLUG" --clobber \
-    "${TMP_DIR}/${APK_ASSET_NAME}" "${TMP_DIR}/${MANIFEST_NAME}"
   gh release edit "$TAG_NAME" -R "$REPO_SLUG" \
-    --title "保院教务系统 ${TAG_NAME}" --notes "$CHANGELOG"
+    --title "保院教务系统 ${TAG_NAME}" \
+    --notes "$RELEASE_NOTES" \
+    --latest
 else
   gh release create "$TAG_NAME" -R "$REPO_SLUG" \
-    "${TMP_DIR}/${APK_ASSET_NAME}" "${TMP_DIR}/${MANIFEST_NAME}" \
+    --target main \
     --title "保院教务系统 ${TAG_NAME}" \
-    --notes "$CHANGELOG" \
+    --notes "$RELEASE_NOTES" \
     --latest
 fi
 
-LATEST_MANIFEST_URL="https://github.com/${REPO_SLUG}/releases/latest/download/${MANIFEST_NAME}"
 echo "==> Verifying live unauthenticated manifest: ${LATEST_MANIFEST_URL}"
 FETCHED_OK=0
 for attempt in 1 2 3 4 5; do
-  if FETCHED="$(curl -fsSL "$LATEST_MANIFEST_URL" 2>/dev/null)"; then
+  if FETCHED="$(curl -fsSL -H "Cache-Control: no-cache" "${LATEST_MANIFEST_URL}?t=$(date +%s)" 2>/dev/null)"; then
     FETCHED_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<<"$FETCHED")"
     if [[ "$FETCHED_SHA" == "$APK_SHA256" ]]; then
       FETCHED_OK=1
@@ -112,5 +163,6 @@ fi
 echo "==> Release ${TAG_NAME} verified successfully!"
 echo "    Release URL:  ${RELEASE_URL}"
 echo "    Manifest URL: ${LATEST_MANIFEST_URL}"
+echo "    APK URL:      ${APK_URL}"
 echo "    APK SHA-256:  ${APK_SHA256}"
 echo "    APK Size:     ${APK_SIZE} bytes"

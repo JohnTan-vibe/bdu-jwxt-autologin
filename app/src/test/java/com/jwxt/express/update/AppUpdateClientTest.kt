@@ -329,4 +329,14 @@ class AppUpdateClientTest {
             assertTrue(updatesDir.listFiles().isNullOrEmpty())
         }
     }
+
+    @Test
+    fun forGitHubRepo_usesAllowedHostsAndReleasesPage() {
+        val client = AppUpdateClient.forGitHubRepo("JohnTan-vibe", "bdu-jwxt-autologin")
+        assertEquals(
+            "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/latest",
+            client.releasesPageUrl,
+        )
+        assertTrue(AppUpdateClient.DEFAULT_ALLOWED_HOSTS.contains("raw.githubusercontent.com"))
+    }
 }

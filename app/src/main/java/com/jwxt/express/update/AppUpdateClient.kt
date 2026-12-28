@@ -245,10 +245,12 @@ class AppUpdateClient(
             validateUrl(currentUrl)
             val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
+                useCaches = false
                 connectTimeout = connectTimeoutMs
                 readTimeout = readTimeoutMs
                 requestMethod = "GET"
                 setRequestProperty("Accept", acceptHeader)
+                setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", userAgent)
             }
             val statusCode = connection.responseCode
@@ -363,7 +365,7 @@ class AppUpdateClient(
             val trimmedOwner = owner.trim()
             val trimmedRepo = repo.trim()
             return AppUpdateClient(
-                manifestUrl = "https://github.com/$trimmedOwner/$trimmedRepo/releases/latest/download/update-manifest.json",
+                manifestUrl = "https://raw.githubusercontent.com/$trimmedOwner/$trimmedRepo/updates/update-manifest.json",
                 apiFallbackUrl = "https://api.github.com/repos/$trimmedOwner/$trimmedRepo/releases/latest",
                 releasesPageUrl = "https://github.com/$trimmedOwner/$trimmedRepo/releases/latest",
             )
