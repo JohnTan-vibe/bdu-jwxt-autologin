@@ -19,6 +19,7 @@ data class UpdateManifest(
     val releaseUrl: String,
     val apkMirrors: List<String> = emptyList(),
     val sourceLabel: String = "",
+    val sourceLatencyMs: Long? = null,
 )
 
 /**

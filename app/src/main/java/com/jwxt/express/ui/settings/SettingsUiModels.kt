@@ -11,6 +11,7 @@ sealed interface AppUpdateUiState {
     data class UpToDate(
         val latestVersionName: String,
         val sourceLabel: String = "",
+        val latencyMs: Long? = null,
     ) : AppUpdateUiState
     data class Available(val manifest: UpdateManifest) : AppUpdateUiState
     data class Downloading(
@@ -19,6 +20,8 @@ sealed interface AppUpdateUiState {
         val totalBytes: Long,
         val verifying: Boolean = false,
         val sourceLabel: String = "",
+        val latencyMs: Long? = null,
+        val probing: Boolean = false,
     ) : AppUpdateUiState
     data class ReadyToInstall(
         val manifest: UpdateManifest,

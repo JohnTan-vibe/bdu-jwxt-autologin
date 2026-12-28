@@ -1,9 +1,17 @@
 package com.jwxt.express.update
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -17,16 +25,20 @@ import java.net.URL
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 
 data class UpdateEndpoint(
     val label: String,
     val url: String,
+    val isRealtime: Boolean = true,
 )
 
 data class DownloadProgress(
     val downloadedBytes: Long,
     val totalBytes: Long,
     val sourceLabel: String = "",
+    val latencyMs: Long? = null,
+    val probing: Boolean = false,
 ) {
     val fraction: Float?
         get() = if (totalBytes > 0L) {
@@ -38,17 +50,22 @@ data class DownloadProgress(
 
 sealed interface UpdateCheckResult {
     data class UpdateAvailable(val manifest: UpdateManifest) : UpdateCheckResult
-    data class UpToDate(val latestVersionName: String, val sourceLabel: String = "") : UpdateCheckResult
+    data class UpToDate(
+        val latestVersionName: String,
+        val sourceLabel: String = "",
+        val latencyMs: Long? = null,
+    ) : UpdateCheckResult
 }
 
 class UpdateException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
 /**
- * User-triggered HTTP client for checking and downloading APK releases across direct
- * mainland-friendly GitHub mirrors with automatic failover to GitHub itself.
+ * User-triggered HTTP client that races GitHub origin and verified mainland-friendly mirrors
+ * concurrently to pick the fastest healthy endpoint for both manifest checks and APK downloads.
  * Validates HTTPS and host allowlist across every redirect hop, verifies APK magic bytes,
  * exact file size (when specified), and SHA-256 digest before accepting a download.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class AppUpdateClient(
     private val manifestEndpoints: List<UpdateEndpoint>,
     private val apiFallbackUrl: String?,
@@ -56,10 +73,13 @@ class AppUpdateClient(
     private val apkMirrorBuilder: (UpdateManifest) -> List<UpdateEndpoint> = { emptyList() },
     private val allowedHosts: Set<String> = DEFAULT_ALLOWED_HOSTS,
     private val requireHttps: Boolean = true,
-    private val checkConnectTimeoutMs: Int = 8_000,
-    private val checkReadTimeoutMs: Int = 10_000,
+    private val checkConnectTimeoutMs: Int = 6_000,
+    private val checkReadTimeoutMs: Int = 8_000,
     private val downloadConnectTimeoutMs: Int = 10_000,
     private val downloadReadTimeoutMs: Int = 30_000,
+    private val probeTimeoutMs: Int = 4_000,
+    private val probeGraceWindowMs: Long = 350L,
+    private val realtimeFreshnessGraceMs: Long = 1_500L,
     private val userAgent: String = "BduJwxtExpress-Updater",
 ) {
     constructor(
@@ -72,7 +92,7 @@ class AppUpdateClient(
         readTimeoutMs: Int = 30_000,
         userAgent: String = "BduJwxtExpress-Updater",
     ) : this(
-        manifestEndpoints = listOf(UpdateEndpoint(label = "GitHub 直连", url = manifestUrl)),
+        manifestEndpoints = listOf(UpdateEndpoint(label = "GitHub 直连", url = manifestUrl, isRealtime = true)),
         apiFallbackUrl = apiFallbackUrl,
         releasesPageUrl = releasesPageUrl,
         apkMirrorBuilder = { emptyList() },
@@ -82,6 +102,7 @@ class AppUpdateClient(
         checkReadTimeoutMs = readTimeoutMs,
         downloadConnectTimeoutMs = connectTimeoutMs,
         downloadReadTimeoutMs = readTimeoutMs,
+        probeTimeoutMs = minOf(connectTimeoutMs, 4_000),
         userAgent = userAgent,
     )
 
@@ -89,51 +110,41 @@ class AppUpdateClient(
         currentVersionCode: Int,
         currentVersionName: String,
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
+        val winner: ManifestOutcome.Success?
         var lastError: Throwable? = null
         var lastMessage: String? = null
-        var winningManifest: UpdateManifest? = null
-        var winningLabel = ""
 
-        for (endpoint in manifestEndpoints) {
-            currentCoroutineContext().ensureActive()
-            try {
-                val rawManifest = fetchText(
-                    url = endpoint.url,
-                    acceptHeader = "application/json",
-                    connectTimeoutMs = checkConnectTimeoutMs,
-                    readTimeoutMs = checkReadTimeoutMs,
-                )
-                winningManifest = UpdateManifestParser.parseManifestJson(rawManifest, releasesPageUrl)
-                winningLabel = endpoint.label
-                break
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: UpdateException) {
-                if (manifestEndpoints.size == 1 && e.message.orEmpty().contains("已拦截")) {
-                    throw e
+        if (manifestEndpoints.size <= 1) {
+            val single = manifestEndpoints.firstOrNull()
+            if (single != null) {
+                when (val outcome = fetchManifestEndpoint(single, currentVersionCode, currentVersionName)) {
+                    is ManifestOutcome.Success -> winner = outcome
+                    is ManifestOutcome.Failure -> {
+                        if (outcome.error is UpdateException &&
+                            outcome.error.message.orEmpty().contains("已拦截")
+                        ) {
+                            throw outcome.error
+                        }
+                        winner = null
+                        lastError = outcome.error
+                        lastMessage = outcome.message
+                    }
                 }
-                lastError = e
-                lastMessage = e.message
-            } catch (e: HttpStatusException) {
-                lastError = e
-                lastMessage = mapHttpError(e.code, e).message
-            } catch (e: SocketTimeoutException) {
-                lastError = e
-                lastMessage = "连接 ${endpoint.label} 超时"
-            } catch (e: UnknownHostException) {
-                lastError = e
-                lastMessage = "无法解析 ${endpoint.label} 域名"
-            } catch (e: IOException) {
-                lastError = e
-                lastMessage = e.message ?: "网络异常"
-            } catch (e: Exception) {
-                lastError = e
-                lastMessage = "解析更新清单失败：${e.message ?: "格式异常"}"
+            } else {
+                winner = null
             }
+        } else {
+            val raceResult = raceManifestEndpoints(currentVersionCode, currentVersionName)
+            winner = raceResult.winner
+            lastError = raceResult.lastError
+            lastMessage = raceResult.lastMessage
         }
 
-        if (winningManifest == null && !apiFallbackUrl.isNullOrBlank()) {
+        val resolved = if (winner != null) {
+            winner
+        } else if (!apiFallbackUrl.isNullOrBlank()) {
             currentCoroutineContext().ensureActive()
+            val startNs = System.nanoTime()
             try {
                 val rawRelease = fetchText(
                     url = apiFallbackUrl,
@@ -141,45 +152,221 @@ class AppUpdateClient(
                     connectTimeoutMs = checkConnectTimeoutMs,
                     readTimeoutMs = checkReadTimeoutMs,
                 )
-                winningManifest = UpdateManifestParser.parseGitHubReleaseJson(rawRelease, releasesPageUrl)
-                winningLabel = "GitHub API"
+                val parsed = UpdateManifestParser.parseGitHubReleaseJson(rawRelease, releasesPageUrl)
+                val latency = elapsedMs(startNs)
+                ManifestOutcome.Success(
+                    endpoint = UpdateEndpoint("GitHub API", apiFallbackUrl, isRealtime = true),
+                    manifest = parsed,
+                    latencyMs = latency,
+                    isNewer = UpdateManifestParser.isNewerVersion(parsed, currentVersionCode, currentVersionName),
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpStatusException) {
                 lastError = e
                 lastMessage = mapHttpError(e.code, e).message
+                null
             } catch (e: SocketTimeoutException) {
                 lastError = e
                 lastMessage = "连接 GitHub API 超时"
+                null
             } catch (e: UnknownHostException) {
                 lastError = e
                 lastMessage = "无法解析 GitHub API 域名"
+                null
             } catch (e: UpdateException) {
                 lastError = e
                 lastMessage = e.message
+                null
             } catch (e: IOException) {
                 lastError = e
                 lastMessage = e.message ?: "网络异常"
+                null
             } catch (e: Exception) {
                 lastError = e
                 lastMessage = e.message ?: "解析发布信息失败"
+                null
             }
+        } else {
+            null
         }
 
-        val manifest = winningManifest ?: run {
+        if (resolved == null) {
             val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
             val summary = if (manifestEndpoints.size > 1) {
-                "国内镜像与 GitHub 均连接失败（$detail），请检查网络或前往发布页下载"
+                "GitHub 本源与国内镜像均连接失败（$detail），请检查网络或前往发布页下载"
             } else {
                 detail
             }
             throw UpdateException(summary, lastError)
         }
 
+        val manifest = resolved.manifest.copy(
+            sourceLabel = resolved.endpoint.label,
+            sourceLatencyMs = resolved.latencyMs,
+        )
         if (UpdateManifestParser.isNewerVersion(manifest, currentVersionCode, currentVersionName)) {
-            UpdateCheckResult.UpdateAvailable(manifest.copy(sourceLabel = winningLabel))
+            UpdateCheckResult.UpdateAvailable(manifest)
         } else {
-            UpdateCheckResult.UpToDate(manifest.versionName, sourceLabel = winningLabel)
+            UpdateCheckResult.UpToDate(
+                latestVersionName = manifest.versionName,
+                sourceLabel = resolved.endpoint.label,
+                latencyMs = resolved.latencyMs,
+            )
+        }
+    }
+
+    private suspend fun raceManifestEndpoints(
+        currentVersionCode: Int,
+        currentVersionName: String,
+    ): ManifestRaceResult {
+        val channel = Channel<ManifestOutcome>(capacity = manifestEndpoints.size)
+        val parentJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val raceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val cancelLink = parentJob?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                raceScope.cancel()
+            }
+        }
+        var remainingTotal = manifestEndpoints.size
+        var remainingRealtime = manifestEndpoints.count { it.isRealtime }
+        var bestRealtime: ManifestOutcome.Success? = null
+        var bestNewer: ManifestOutcome.Success? = null
+        var bestAny: ManifestOutcome.Success? = null
+        var lastError: Throwable? = null
+        var lastMessage: String? = null
+        var graceDeadlineNs: Long? = null
+
+        try {
+            for (endpoint in manifestEndpoints) {
+                val activeConn = AtomicReference<HttpURLConnection?>(null)
+                val job = raceScope.launch {
+                    val outcome = fetchManifestEndpoint(
+                        endpoint = endpoint,
+                        currentVersionCode = currentVersionCode,
+                        currentVersionName = currentVersionName,
+                        connRef = activeConn,
+                    )
+                    channel.trySend(outcome)
+                }
+                job.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        runCatching { activeConn.getAndSet(null)?.disconnect() }
+                    }
+                }
+            }
+
+            while (remainingTotal > 0) {
+                currentCoroutineContext().ensureActive()
+                val outcome = if (graceDeadlineNs != null) {
+                    val waitMs = ((graceDeadlineNs - System.nanoTime()) / 1_000_000L)
+                    if (waitMs <= 0L) break
+                    select<ManifestOutcome?> {
+                        channel.onReceive { it }
+                        onTimeout(waitMs) { null }
+                    } ?: break
+                } else {
+                    channel.receive()
+                }
+
+                remainingTotal -= 1
+                when (outcome) {
+                    is ManifestOutcome.Success -> {
+                        if (outcome.endpoint.isRealtime) {
+                            remainingRealtime -= 1
+                            if (bestRealtime == null || isBetterManifest(outcome, bestRealtime)) {
+                                bestRealtime = outcome
+                            }
+                            // Any realtime source gives fresh truth immediately: pick fastest and cancel peers.
+                            break
+                        } else {
+                            if (bestAny == null || isBetterManifest(outcome, bestAny)) {
+                                bestAny = outcome
+                            }
+                            if (outcome.isNewer && (bestNewer == null || isBetterManifest(outcome, bestNewer))) {
+                                bestNewer = outcome
+                            }
+                            if (remainingRealtime <= 0) {
+                                break
+                            }
+                            val targetGraceMs = if (outcome.isNewer) 300L else realtimeFreshnessGraceMs
+                            val proposedDeadline = System.nanoTime() + targetGraceMs * 1_000_000L
+                            graceDeadlineNs = if (graceDeadlineNs == null) {
+                                proposedDeadline
+                            } else {
+                                minOf(graceDeadlineNs, proposedDeadline)
+                            }
+                        }
+                    }
+                    is ManifestOutcome.Failure -> {
+                        if (outcome.endpoint.isRealtime) {
+                            remainingRealtime -= 1
+                        }
+                        lastError = outcome.error
+                        lastMessage = outcome.message
+                        if (bestAny != null && remainingRealtime <= 0) {
+                            break
+                        }
+                    }
+                }
+            }
+        } finally {
+            cancelLink?.dispose()
+            raceScope.cancel()
+            channel.close()
+        }
+
+        val chosen = bestRealtime ?: bestNewer ?: bestAny
+        return ManifestRaceResult(chosen, lastError, lastMessage)
+    }
+
+    private fun isBetterManifest(a: ManifestOutcome.Success, b: ManifestOutcome.Success): Boolean {
+        if (a.manifest.versionCode != b.manifest.versionCode &&
+            a.manifest.versionCode > 0 && b.manifest.versionCode > 0
+        ) {
+            return a.manifest.versionCode > b.manifest.versionCode
+        }
+        if (a.isNewer != b.isNewer) return a.isNewer
+        return a.latencyMs < b.latencyMs
+    }
+
+    private fun fetchManifestEndpoint(
+        endpoint: UpdateEndpoint,
+        currentVersionCode: Int,
+        currentVersionName: String,
+        connRef: AtomicReference<HttpURLConnection?>? = null,
+    ): ManifestOutcome {
+        val startNs = System.nanoTime()
+        return try {
+            val rawManifest = fetchText(
+                url = endpoint.url,
+                acceptHeader = "application/json",
+                connectTimeoutMs = checkConnectTimeoutMs,
+                readTimeoutMs = checkReadTimeoutMs,
+                connRef = connRef,
+            )
+            val parsed = UpdateManifestParser.parseManifestJson(rawManifest, releasesPageUrl)
+            ManifestOutcome.Success(
+                endpoint = endpoint,
+                manifest = parsed,
+                latencyMs = elapsedMs(startNs),
+                isNewer = UpdateManifestParser.isNewerVersion(parsed, currentVersionCode, currentVersionName),
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: UpdateException) {
+            ManifestOutcome.Failure(endpoint, e, e.message ?: "连接异常")
+        } catch (e: HttpStatusException) {
+            val mapped = mapHttpError(e.code, e)
+            ManifestOutcome.Failure(endpoint, mapped, mapped.message ?: "HTTP ${e.code}")
+        } catch (e: SocketTimeoutException) {
+            ManifestOutcome.Failure(endpoint, e, "连接 ${endpoint.label} 超时")
+        } catch (e: UnknownHostException) {
+            ManifestOutcome.Failure(endpoint, e, "无法解析 ${endpoint.label} 域名")
+        } catch (e: IOException) {
+            ManifestOutcome.Failure(endpoint, e, e.message ?: "网络异常")
+        } catch (e: Exception) {
+            ManifestOutcome.Failure(endpoint, e, "解析更新清单失败：${e.message ?: "格式异常"}")
         }
     }
 
@@ -198,6 +385,20 @@ class AppUpdateClient(
             throw UpdateException("未找到可用的安装包下载地址")
         }
 
+        val rankedCandidates = if (candidates.size > 1) {
+            onProgress(
+                DownloadProgress(
+                    downloadedBytes = 0L,
+                    totalBytes = manifest.sizeBytes,
+                    sourceLabel = "正在并发测速选源…",
+                    probing = true,
+                ),
+            )
+            probeAndRankEndpoints(candidates)
+        } else {
+            candidates.map { RankedEndpoint(it, latencyMs = null) }
+        }
+
         val partFile = File(updatesDir, PART_FILE_NAME)
         val safeVersion = manifest.versionName
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -207,11 +408,11 @@ class AppUpdateClient(
         var lastError: Throwable? = null
         var lastMessage: String? = null
 
-        for (endpoint in candidates) {
+        for (ranked in rankedCandidates) {
             currentCoroutineContext().ensureActive()
             try {
                 return@withContext downloadSingleAttempt(
-                    endpoint = endpoint,
+                    ranked = ranked,
                     manifest = manifest,
                     partFile = partFile,
                     targetFile = targetFile,
@@ -238,11 +439,11 @@ class AppUpdateClient(
             } catch (e: SocketTimeoutException) {
                 partFile.delete()
                 lastError = e
-                lastMessage = "连接 ${endpoint.label} 下载超时"
+                lastMessage = "连接 ${ranked.endpoint.label} 下载超时"
             } catch (e: UnknownHostException) {
                 partFile.delete()
                 lastError = e
-                lastMessage = "无法解析 ${endpoint.label} 域名"
+                lastMessage = "无法解析 ${ranked.endpoint.label} 域名"
             } catch (e: IOException) {
                 partFile.delete()
                 lastError = e
@@ -252,28 +453,148 @@ class AppUpdateClient(
 
         val detail = lastMessage?.takeIf { it.isNotBlank() } ?: "网络异常"
         val summary = if (candidates.size > 1) {
-            "所有国内镜像与 GitHub 下载均失败（$detail），请稍后重试或前往发布页下载"
+            "所有更新源下载均失败（$detail），请稍后重试或前往发布页下载"
         } else {
             detail
         }
         throw UpdateException(summary, lastError)
     }
 
+    private suspend fun probeAndRankEndpoints(candidates: List<UpdateEndpoint>): List<RankedEndpoint> {
+        val channel = Channel<ProbeResult>(capacity = candidates.size)
+        val parentJob = currentCoroutineContext()[kotlinx.coroutines.Job]
+        val probeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val cancelLink = parentJob?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                probeScope.cancel()
+            }
+        }
+        var remaining = candidates.size
+        val healthy = mutableListOf<RankedEndpoint>()
+        val failedEndpoints = mutableSetOf<String>()
+        var graceDeadlineNs: Long? = null
+
+        try {
+            for (endpoint in candidates) {
+                val activeConn = AtomicReference<HttpURLConnection?>(null)
+                val job = probeScope.launch {
+                    val result = probeSingleEndpoint(endpoint, activeConn)
+                    channel.trySend(result)
+                }
+                job.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) {
+                        runCatching { activeConn.getAndSet(null)?.disconnect() }
+                    }
+                }
+            }
+
+            while (remaining > 0) {
+                currentCoroutineContext().ensureActive()
+                val res = if (graceDeadlineNs != null) {
+                    val waitMs = ((graceDeadlineNs - System.nanoTime()) / 1_000_000L)
+                    if (waitMs <= 0L) break
+                    select<ProbeResult?> {
+                        channel.onReceive { it }
+                        onTimeout(waitMs) { null }
+                    } ?: break
+                } else {
+                    channel.receive()
+                }
+                remaining -= 1
+                if (res.latencyMs != null) {
+                    healthy.add(RankedEndpoint(res.endpoint, res.latencyMs))
+                    if (graceDeadlineNs == null) {
+                        graceDeadlineNs = System.nanoTime() + probeGraceWindowMs * 1_000_000L
+                    }
+                } else {
+                    failedEndpoints.add(res.endpoint.url)
+                }
+            }
+        } finally {
+            cancelLink?.dispose()
+            probeScope.cancel()
+            channel.close()
+        }
+
+        if (healthy.isEmpty()) {
+            return candidates.map { RankedEndpoint(it, latencyMs = null) }
+        }
+        val sortedHealthy = healthy.sortedBy { it.latencyMs ?: Long.MAX_VALUE }
+        val healthyUrls = sortedHealthy.mapTo(HashSet()) { it.endpoint.url }
+        val unprobed = candidates
+            .filter { it.url !in healthyUrls && it.url !in failedEndpoints }
+            .map { RankedEndpoint(it, latencyMs = null) }
+        return sortedHealthy + unprobed
+    }
+
+    private fun probeSingleEndpoint(
+        endpoint: UpdateEndpoint,
+        connRef: AtomicReference<HttpURLConnection?>,
+    ): ProbeResult {
+        val startNs = System.nanoTime()
+        var connection: HttpURLConnection? = null
+        return try {
+            validateUrl(endpoint.url)
+            connection = openValidatedConnection(
+                initialUrl = endpoint.url,
+                acceptHeader = "application/octet-stream",
+                connectTimeoutMs = probeTimeoutMs,
+                readTimeoutMs = probeTimeoutMs,
+                extraHeaders = mapOf("Range" to "bytes=0-3"),
+                connRef = connRef,
+            )
+            val code = connection.responseCode
+            if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                return ProbeResult(endpoint, latencyMs = null)
+            }
+            val magic = ByteArray(ZIP_MAGIC.size)
+            var captured = 0
+            connection.inputStream.use { input ->
+                while (captured < ZIP_MAGIC.size) {
+                    val read = input.read(magic, captured, ZIP_MAGIC.size - captured)
+                    if (read == -1) break
+                    if (read > 0) captured += read
+                }
+            }
+            if (captured < ZIP_MAGIC.size || !magic.contentEquals(ZIP_MAGIC)) {
+                return ProbeResult(endpoint, latencyMs = null)
+            }
+            ProbeResult(endpoint, latencyMs = elapsedMs(startNs))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ProbeResult(endpoint, latencyMs = null)
+        } finally {
+            connRef.set(null)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
     private fun buildApkCandidates(manifest: UpdateManifest): List<UpdateEndpoint> {
         val result = ArrayList<UpdateEndpoint>()
         val seenUrls = HashSet<String>()
 
-        fun addUnique(label: String, url: String) {
+        fun addUnique(label: String, url: String, isRealtime: Boolean) {
             val trimmed = url.trim()
             if (trimmed.isNotEmpty() && seenUrls.add(trimmed)) {
-                result.add(UpdateEndpoint(label = label, url = trimmed))
+                result.add(UpdateEndpoint(label = label, url = trimmed, isRealtime = isRealtime))
             }
         }
 
-        apkMirrorBuilder(manifest).forEach { ep -> addUnique(ep.label, ep.url) }
-        manifest.apkMirrors.forEach { mirrorUrl -> addUnique(labelForHost(mirrorUrl), mirrorUrl) }
-        addUnique(labelForHost(manifest.apkUrl), manifest.apkUrl)
+        apkMirrorBuilder(manifest).forEach { ep -> addUnique(ep.label, ep.url, ep.isRealtime) }
+        manifest.apkMirrors.forEach { mirrorUrl ->
+            addUnique(labelForHost(mirrorUrl), mirrorUrl, isRealtimeHost(mirrorUrl))
+        }
+        addUnique(labelForHost(manifest.apkUrl), manifest.apkUrl, isRealtimeHost(manifest.apkUrl))
         return result
+    }
+
+    private fun isRealtimeHost(rawUrl: String): Boolean {
+        val host = runCatching { URI(rawUrl.trim()).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+        return host == "raw.githubusercontent.com" ||
+            host == "github.com" ||
+            host == "gh-proxy.com" ||
+            host == "ghproxy.net"
     }
 
     private fun labelForHost(rawUrl: String): String {
@@ -293,12 +614,13 @@ class AppUpdateClient(
     }
 
     private suspend fun downloadSingleAttempt(
-        endpoint: UpdateEndpoint,
+        ranked: RankedEndpoint,
         manifest: UpdateManifest,
         partFile: File,
         targetFile: File,
         onProgress: (DownloadProgress) -> Unit,
     ): File {
+        val endpoint = ranked.endpoint
         validateUrl(endpoint.url)
         val connection = openValidatedConnection(
             initialUrl = endpoint.url,
@@ -327,7 +649,15 @@ class AppUpdateClient(
             var lastEmittedBytes = 0L
             var lastEmitTimeMs = 0L
 
-            onProgress(DownloadProgress(0L, expectedTotal, endpoint.label))
+            onProgress(
+                DownloadProgress(
+                    downloadedBytes = 0L,
+                    totalBytes = expectedTotal,
+                    sourceLabel = endpoint.label,
+                    latencyMs = ranked.latencyMs,
+                    probing = false,
+                ),
+            )
 
             connection.inputStream.use { input ->
                 FileOutputStream(partFile).use { output ->
@@ -354,7 +684,15 @@ class AppUpdateClient(
                         ) {
                             lastEmittedBytes = downloadedBytes
                             lastEmitTimeMs = nowMs
-                            onProgress(DownloadProgress(downloadedBytes, expectedTotal, endpoint.label))
+                            onProgress(
+                                DownloadProgress(
+                                    downloadedBytes = downloadedBytes,
+                                    totalBytes = expectedTotal,
+                                    sourceLabel = endpoint.label,
+                                    latencyMs = ranked.latencyMs,
+                                    probing = false,
+                                ),
+                            )
                         }
                     }
                     output.flush()
@@ -366,6 +704,8 @@ class AppUpdateClient(
                     downloadedBytes = downloadedBytes,
                     totalBytes = expectedTotal.takeIf { it > 0L } ?: downloadedBytes,
                     sourceLabel = endpoint.label,
+                    latencyMs = ranked.latencyMs,
+                    probing = false,
                 ),
             )
 
@@ -404,8 +744,15 @@ class AppUpdateClient(
         acceptHeader: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        connRef: AtomicReference<HttpURLConnection?>? = null,
     ): String {
-        val connection = openValidatedConnection(url, acceptHeader, connectTimeoutMs, readTimeoutMs)
+        val connection = openValidatedConnection(
+            initialUrl = url,
+            acceptHeader = acceptHeader,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+            connRef = connRef,
+        )
         try {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
@@ -413,6 +760,7 @@ class AppUpdateClient(
             }
             return connection.inputStream.use { readBoundedUtf8(it, MAX_MANIFEST_BYTES) }
         } finally {
+            connRef?.set(null)
             connection.disconnect()
         }
     }
@@ -422,6 +770,8 @@ class AppUpdateClient(
         acceptHeader: String,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
+        extraHeaders: Map<String, String> = emptyMap(),
+        connRef: AtomicReference<HttpURLConnection?>? = null,
     ): HttpURLConnection {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECT_HOPS) {
@@ -435,10 +785,15 @@ class AppUpdateClient(
                 setRequestProperty("Accept", acceptHeader)
                 setRequestProperty("Cache-Control", "no-cache")
                 setRequestProperty("User-Agent", userAgent)
+                for ((key, value) in extraHeaders) {
+                    setRequestProperty(key, value)
+                }
             }
+            connRef?.set(connection)
             val statusCode = connection.responseCode
             if (statusCode in REDIRECT_CODES) {
                 val location = connection.getHeaderField("Location")?.trim().orEmpty()
+                connRef?.set(null)
                 connection.disconnect()
                 if (location.isBlank()) {
                     throw UpdateException("更新地址重定向缺少目标位置")
@@ -511,6 +866,9 @@ class AppUpdateClient(
         else -> UpdateException("服务器返回异常状态码（HTTP $code）", cause)
     }
 
+    private fun elapsedMs(startNs: Long): Long =
+        ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
+
     private fun ByteArray.toHexLower(): String {
         val chars = CharArray(size * 2)
         val hexDigits = "0123456789abcdef"
@@ -521,6 +879,37 @@ class AppUpdateClient(
         }
         return String(chars)
     }
+
+    private sealed interface ManifestOutcome {
+        data class Success(
+            val endpoint: UpdateEndpoint,
+            val manifest: UpdateManifest,
+            val latencyMs: Long,
+            val isNewer: Boolean,
+        ) : ManifestOutcome
+
+        data class Failure(
+            val endpoint: UpdateEndpoint,
+            val error: Throwable,
+            val message: String,
+        ) : ManifestOutcome
+    }
+
+    private data class ManifestRaceResult(
+        val winner: ManifestOutcome.Success?,
+        val lastError: Throwable?,
+        val lastMessage: String?,
+    )
+
+    private data class ProbeResult(
+        val endpoint: UpdateEndpoint,
+        val latencyMs: Long?,
+    )
+
+    private data class RankedEndpoint(
+        val endpoint: UpdateEndpoint,
+        val latencyMs: Long?,
+    )
 
     private class HttpStatusException(val code: Int) : IOException("HTTP $code")
 
@@ -559,21 +948,24 @@ class AppUpdateClient(
             val rawManifestUrl =
                 "https://raw.githubusercontent.com/$trimmedOwner/$trimmedRepo/$UPDATES_BRANCH/$MANIFEST_FILE"
             val manifestEndpoints = listOf(
-                UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawManifestUrl"),
-                UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawManifestUrl"),
+                UpdateEndpoint("GitHub 直连", rawManifestUrl, isRealtime = true),
+                UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawManifestUrl", isRealtime = true),
+                UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawManifestUrl", isRealtime = true),
                 UpdateEndpoint(
                     "国内镜像 jsdmirror",
                     "https://cdn.jsdmirror.com/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                    isRealtime = false,
                 ),
                 UpdateEndpoint(
                     "jsDelivr Fastly",
                     "https://fastly.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                    isRealtime = false,
                 ),
                 UpdateEndpoint(
                     "jsDelivr CF",
                     "https://testingcf.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$MANIFEST_FILE",
+                    isRealtime = false,
                 ),
-                UpdateEndpoint("GitHub 直连", rawManifestUrl),
             )
             return AppUpdateClient(
                 manifestEndpoints = manifestEndpoints,
@@ -587,33 +979,34 @@ class AppUpdateClient(
                         manifest.apkUrl
                     }
                     buildList {
+                        add(UpdateEndpoint("GitHub 直连", rawApkUrl, isRealtime = true))
+                        if (rawApkUrl.startsWith("https://raw.githubusercontent.com/", ignoreCase = true)) {
+                            add(UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawApkUrl", isRealtime = true))
+                            add(UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawApkUrl", isRealtime = true))
+                        }
                         if (fileName.isNotEmpty()) {
                             add(
                                 UpdateEndpoint(
                                     "国内镜像 jsdmirror",
                                     "https://cdn.jsdmirror.com/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                    isRealtime = false,
                                 ),
                             )
                             add(
                                 UpdateEndpoint(
                                     "jsDelivr Fastly",
                                     "https://fastly.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                    isRealtime = false,
                                 ),
                             )
-                        }
-                        if (rawApkUrl.startsWith("https://raw.githubusercontent.com/", ignoreCase = true)) {
-                            add(UpdateEndpoint("国内加速 gh-proxy", "https://gh-proxy.com/$rawApkUrl"))
-                            add(UpdateEndpoint("国内加速 ghproxy.net", "https://ghproxy.net/$rawApkUrl"))
-                        }
-                        if (fileName.isNotEmpty()) {
                             add(
                                 UpdateEndpoint(
                                     "jsDelivr CF",
                                     "https://testingcf.jsdelivr.net/gh/$trimmedOwner/$trimmedRepo@$UPDATES_BRANCH/$fileName",
+                                    isRealtime = false,
                                 ),
                             )
                         }
-                        add(UpdateEndpoint("GitHub 直连", rawApkUrl))
                     }
                 },
             )

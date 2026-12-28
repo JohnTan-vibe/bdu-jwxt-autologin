@@ -404,10 +404,17 @@ class SettingsActivity : ComponentActivity() {
                             updateState = AppUpdateUiState.UpToDate(
                                 latestVersionName = result.latestVersionName,
                                 sourceLabel = result.sourceLabel,
+                                latencyMs = result.latencyMs,
                             ),
                             showUpdateDialog = false,
                         )
-                        val viaSuffix = if (result.sourceLabel.isNotBlank()) "（${result.sourceLabel}）" else ""
+                        val viaSuffix = when {
+                            result.sourceLabel.isNotBlank() && result.latencyMs != null ->
+                                "（${result.sourceLabel} · ${result.latencyMs} ms）"
+                            result.sourceLabel.isNotBlank() ->
+                                "（${result.sourceLabel}）"
+                            else -> ""
+                        }
                         showSnackbar("当前已是最新版本 v${BuildConfig.VERSION_NAME}$viaSuffix")
                     }
                     is UpdateCheckResult.UpdateAvailable -> {
@@ -446,6 +453,8 @@ class SettingsActivity : ComponentActivity() {
                 manifest = manifest,
                 downloadedBytes = 0L,
                 totalBytes = manifest.sizeBytes,
+                sourceLabel = "正在并发测速选源…",
+                probing = true,
             ),
             showUpdateDialog = true,
         )
@@ -458,7 +467,9 @@ class SettingsActivity : ComponentActivity() {
                 ) { progress ->
                     runOnUiThread {
                         if (isFinishing || isDestroyed) return@runOnUiThread
-                        val verifying = progress.totalBytes > 0L && progress.downloadedBytes >= progress.totalBytes
+                        val verifying = !progress.probing &&
+                            progress.totalBytes > 0L &&
+                            progress.downloadedBytes >= progress.totalBytes
                         uiState = uiState.copy(
                             updateState = AppUpdateUiState.Downloading(
                                 manifest = manifest,
@@ -466,6 +477,8 @@ class SettingsActivity : ComponentActivity() {
                                 totalBytes = progress.totalBytes,
                                 verifying = verifying,
                                 sourceLabel = progress.sourceLabel,
+                                latencyMs = progress.latencyMs,
+                                probing = progress.probing,
                             ),
                         )
                     }

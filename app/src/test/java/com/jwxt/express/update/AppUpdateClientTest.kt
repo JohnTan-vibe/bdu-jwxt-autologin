@@ -3,6 +3,8 @@ package com.jwxt.express.update
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -14,6 +16,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,19 +29,21 @@ class AppUpdateClientTest {
         val contentType: String? = null,
         val location: String? = null,
         val body: ByteArray = ByteArray(0),
+        val delayMs: Long = 0L,
     )
 
     private lateinit var serverSocket: ServerSocket
     private lateinit var tempDir: File
     private val running = AtomicBoolean(true)
-    private val routes = ConcurrentHashMap<String, LocalHttpResponse>()
+    private val routes = ConcurrentHashMap<String, (isRange: Boolean) -> LocalHttpResponse>()
+    private val fullGetPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
     private val executor = Executors.newCachedThreadPool()
     private var baseUrl: String = ""
 
     @Before
     fun setUp() {
         tempDir = Files.createTempDirectory("jwxt_update_test").toFile()
-        serverSocket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        serverSocket = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         baseUrl = "http://127.0.0.1:${serverSocket.localPort}"
         executor.execute {
             while (running.get()) {
@@ -52,25 +57,50 @@ class AppUpdateClientTest {
                         val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.ISO_8859_1))
                         val requestLine = reader.readLine() ?: return@use
                         val path = requestLine.split(' ').getOrNull(1)?.substringBefore('?').orEmpty()
+                        var isRange = false
                         while (true) {
                             val header = reader.readLine() ?: break
                             if (header.isEmpty()) break
+                            if (header.startsWith("Range:", ignoreCase = true)) {
+                                isRange = true
+                            }
                         }
-                        val response = routes[path]
+                        if (!isRange) {
+                            fullGetPaths.add(path)
+                        }
+                        val handler = routes[path]
+                        val rawResponse = handler?.invoke(isRange)
                             ?: LocalHttpResponse(404, "Not Found", "text/plain", body = ByteArray(0))
+                        if (rawResponse.delayMs > 0L) {
+                            try {
+                                Thread.sleep(rawResponse.delayMs)
+                            } catch (_: InterruptedException) {
+                                return@use
+                            }
+                        }
+                        val isPartial = isRange && rawResponse.status == 200 && rawResponse.body.size >= 4
+                        val outStatus = if (isPartial) 206 else rawResponse.status
+                        val outReason = if (isPartial) "Partial Content" else rawResponse.reason
+                        val outBody = if (isPartial) rawResponse.body.copyOfRange(0, 4) else rawResponse.body
+
                         val headerBuilder = StringBuilder().apply {
-                            append("HTTP/1.1 ").append(response.status).append(' ').append(response.reason).append("\r\n")
-                            append("Content-Length: ").append(response.body.size).append("\r\n")
-                            response.contentType?.let { append("Content-Type: ").append(it).append("\r\n") }
-                            response.location?.let { append("Location: ").append(it).append("\r\n") }
+                            append("HTTP/1.1 ").append(outStatus).append(' ').append(outReason).append("\r\n")
+                            append("Content-Length: ").append(outBody.size).append("\r\n")
+                            rawResponse.contentType?.let { append("Content-Type: ").append(it).append("\r\n") }
+                            rawResponse.location?.let { append("Location: ").append(it).append("\r\n") }
+                            if (isPartial) {
+                                append("Content-Range: bytes 0-3/").append(rawResponse.body.size).append("\r\n")
+                            }
                             append("Connection: close\r\n\r\n")
                         }
-                        val out = socket.getOutputStream()
-                        out.write(headerBuilder.toString().toByteArray(Charsets.ISO_8859_1))
-                        if (response.body.isNotEmpty()) {
-                            out.write(response.body)
+                        runCatching {
+                            val out = socket.getOutputStream()
+                            out.write(headerBuilder.toString().toByteArray(Charsets.ISO_8859_1))
+                            if (outBody.isNotEmpty()) {
+                                out.write(outBody)
+                            }
+                            out.flush()
                         }
-                        out.flush()
                     }
                 }
             }
@@ -108,18 +138,28 @@ class AppUpdateClientTest {
         status: Int,
         body: ByteArray,
         contentType: String = "application/json",
+        delayMs: Long = 0L,
     ) {
         val reason = when (status) {
             200 -> "OK"
             302 -> "Found"
             404 -> "Not Found"
+            503 -> "Service Unavailable"
             else -> "Status"
         }
-        routes[serverPath] = LocalHttpResponse(status = status, reason = reason, contentType = contentType, body = body)
+        val resp = LocalHttpResponse(
+            status = status,
+            reason = reason,
+            contentType = contentType,
+            body = body,
+            delayMs = delayMs,
+        )
+        routes[serverPath] = { resp }
     }
 
     private fun redirect(serverPath: String, location: String) {
-        routes[serverPath] = LocalHttpResponse(status = 302, reason = "Found", location = location)
+        val resp = LocalHttpResponse(status = 302, reason = "Found", location = location)
+        routes[serverPath] = { resp }
     }
 
     @Test
@@ -141,6 +181,7 @@ class AppUpdateClientTest {
         val available = result as UpdateCheckResult.UpdateAvailable
         assertEquals("1.3.0", available.manifest.versionName)
         assertEquals(4, available.manifest.versionCode)
+        assertNotNull(available.manifest.sourceLatencyMs)
     }
 
     @Test
@@ -155,7 +196,11 @@ class AppUpdateClientTest {
         respond("/manifest.json", 200, manifest)
 
         val result = newClient().checkForUpdate(currentVersionCode = 3, currentVersionName = "1.2.0")
-        assertEquals(UpdateCheckResult.UpToDate("1.2.0", sourceLabel = "GitHub 直连"), result)
+        assertTrue(result is UpdateCheckResult.UpToDate)
+        val upToDate = result as UpdateCheckResult.UpToDate
+        assertEquals("1.2.0", upToDate.latestVersionName)
+        assertEquals("GitHub 直连", upToDate.sourceLabel)
+        assertNotNull(upToDate.latencyMs)
     }
 
     @Test
@@ -363,6 +408,68 @@ class AppUpdateClientTest {
     }
 
     @Test
+    fun checkForUpdate_racesConcurrentlyAndPicksFastestSource() = runTest {
+        val slowJson = """
+            { "versionCode": 7, "versionName": "1.2.4", "apkUrl": "$baseUrl/slow.apk" }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val fastJson = """
+            { "versionCode": 7, "versionName": "1.2.4", "apkUrl": "$baseUrl/fast.apk" }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        respond("/slow.json", 200, slowJson, delayMs = 900L)
+        respond("/fast.json", 200, fastJson, delayMs = 0L)
+
+        val client = AppUpdateClient(
+            manifestEndpoints = listOf(
+                UpdateEndpoint("慢源", "$baseUrl/slow.json", isRealtime = true),
+                UpdateEndpoint("快源", "$baseUrl/fast.json", isRealtime = true),
+            ),
+            apiFallbackUrl = null,
+            releasesPageUrl = "$baseUrl/releases/latest",
+            allowedHosts = setOf("127.0.0.1"),
+            requireHttps = false,
+        )
+
+        val startNs = System.nanoTime()
+        val result = client.checkForUpdate(currentVersionCode = 6, currentVersionName = "1.2.3")
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val available = result as UpdateCheckResult.UpdateAvailable
+        assertEquals("快源", available.manifest.sourceLabel)
+        assertTrue("Expected concurrent race to finish under 700ms, took ${elapsedMs}ms", elapsedMs < 700L)
+    }
+
+    @Test
+    fun checkForUpdate_prefersFreshRealtimeOverStaleCdnCache() = runTest {
+        val staleCdnJson = """
+            { "versionCode": 5, "versionName": "1.2.2", "apkUrl": "$baseUrl/stale.apk" }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val freshRealtimeJson = """
+            { "versionCode": 6, "versionName": "1.2.3", "apkUrl": "$baseUrl/fresh.apk" }
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        respond("/stale-cdn.json", 200, staleCdnJson, delayMs = 0L)
+        respond("/fresh-rt.json", 200, freshRealtimeJson, delayMs = 120L)
+
+        val client = AppUpdateClient(
+            manifestEndpoints = listOf(
+                UpdateEndpoint("CDN 镜像", "$baseUrl/stale-cdn.json", isRealtime = false),
+                UpdateEndpoint("GitHub 直连", "$baseUrl/fresh-rt.json", isRealtime = true),
+            ),
+            apiFallbackUrl = null,
+            releasesPageUrl = "$baseUrl/releases/latest",
+            allowedHosts = setOf("127.0.0.1"),
+            requireHttps = false,
+            realtimeFreshnessGraceMs = 1_000L,
+        )
+
+        val result = client.checkForUpdate(currentVersionCode = 5, currentVersionName = "1.2.2")
+        assertTrue("Expected UpdateAvailable from fresh realtime source, got $result", result is UpdateCheckResult.UpdateAvailable)
+        val available = result as UpdateCheckResult.UpdateAvailable
+        assertEquals(6, available.manifest.versionCode)
+        assertEquals("GitHub 直连", available.manifest.sourceLabel)
+    }
+
+    @Test
     fun downloadApk_failsOverWhenFirstMirror503OrHtmlAndSucceedsOnThird() = runTest {
         val validPayload = ByteArray(128 * 1024) { idx -> (idx % 251).toByte() }
         validPayload[0] = 0x50
@@ -397,6 +504,97 @@ class AppUpdateClientTest {
         assertEquals(validPayload.size.toLong(), file.length())
         assertEquals("BduJwxt-1.2.2.apk", file.name)
         assertTrue(seenLabels.isNotEmpty())
+    }
+
+    @Test
+    fun downloadApk_probesAllSourcesAndRoutesToFastest() = runTest {
+        val validPayload = ByteArray(96 * 1024) { idx -> (idx % 251).toByte() }
+        validPayload[0] = 0x50
+        validPayload[1] = 0x4B
+        validPayload[2] = 0x03
+        validPayload[3] = 0x04
+        val validSha = sha256Hex(validPayload)
+
+        respond("/slow-mirror.apk", 200, validPayload, "application/octet-stream", delayMs = 700L)
+        respond("/bad-mirror.apk", 503, ByteArray(0))
+        respond("/fast-origin.apk", 200, validPayload, "application/octet-stream", delayMs = 0L)
+
+        val manifest = UpdateManifest(
+            versionCode = 6,
+            versionName = "1.2.3",
+            apkFileName = "BduJwxt-1.2.3.apk",
+            apkUrl = "$baseUrl/fast-origin.apk",
+            sha256 = validSha,
+            sizeBytes = validPayload.size.toLong(),
+            changelog = "",
+            publishedAt = "",
+            releaseUrl = "$baseUrl/releases/latest",
+            apkMirrors = listOf("$baseUrl/slow-mirror.apk", "$baseUrl/bad-mirror.apk", "$baseUrl/fast-origin.apk"),
+        )
+        val updatesDir = File(tempDir, "updates")
+        val client = AppUpdateClient(
+            manifestEndpoints = listOf(UpdateEndpoint("test", "$baseUrl/unused.json")),
+            apiFallbackUrl = null,
+            releasesPageUrl = "$baseUrl/releases/latest",
+            allowedHosts = setOf("127.0.0.1"),
+            requireHttps = false,
+            probeTimeoutMs = 2_000,
+            probeGraceWindowMs = 200L,
+        )
+
+        val file = client.downloadApk(manifest, updatesDir) {}
+        assertTrue(file.isFile)
+        assertEquals(validPayload.size.toLong(), file.length())
+        assertTrue("Expected full GET on /fast-origin.apk, got $fullGetPaths", fullGetPaths.contains("/fast-origin.apk"))
+        assertFalse("Expected slow mirror to be skipped, got $fullGetPaths", fullGetPaths.contains("/slow-mirror.apk"))
+        assertFalse("Expected 503 mirror to be skipped, got $fullGetPaths", fullGetPaths.contains("/bad-mirror.apk"))
+    }
+
+    @Test
+    fun downloadApk_fallsBackToSecondFastestWhenFastestFailsOnFullGet() = runTest {
+        val validPayload = ByteArray(96 * 1024) { idx -> (idx % 251).toByte() }
+        validPayload[0] = 0x50
+        validPayload[1] = 0x4B
+        validPayload[2] = 0x03
+        validPayload[3] = 0x04
+        val validSha = sha256Hex(validPayload)
+
+        routes["/flaky-fast.apk"] = { isRange ->
+            if (isRange) {
+                LocalHttpResponse(200, "OK", "application/octet-stream", body = validPayload, delayMs = 0L)
+            } else {
+                LocalHttpResponse(503, "Service Unavailable", "text/plain", body = ByteArray(0))
+            }
+        }
+        respond("/steady-second.apk", 200, validPayload, "application/octet-stream", delayMs = 60L)
+
+        val manifest = UpdateManifest(
+            versionCode = 6,
+            versionName = "1.2.3",
+            apkFileName = "BduJwxt-1.2.3.apk",
+            apkUrl = "$baseUrl/steady-second.apk",
+            sha256 = validSha,
+            sizeBytes = validPayload.size.toLong(),
+            changelog = "",
+            publishedAt = "",
+            releaseUrl = "$baseUrl/releases/latest",
+            apkMirrors = listOf("$baseUrl/flaky-fast.apk", "$baseUrl/steady-second.apk"),
+        )
+        val updatesDir = File(tempDir, "updates")
+        val client = AppUpdateClient(
+            manifestEndpoints = listOf(UpdateEndpoint("test", "$baseUrl/unused.json")),
+            apiFallbackUrl = null,
+            releasesPageUrl = "$baseUrl/releases/latest",
+            allowedHosts = setOf("127.0.0.1"),
+            requireHttps = false,
+            probeTimeoutMs = 2_000,
+            probeGraceWindowMs = 250L,
+        )
+
+        val file = client.downloadApk(manifest, updatesDir) {}
+        assertTrue(file.isFile)
+        assertEquals(validPayload.size.toLong(), file.length())
+        assertEquals(listOf("/flaky-fast.apk", "/steady-second.apk"), fullGetPaths.toList())
     }
 
     @Test
