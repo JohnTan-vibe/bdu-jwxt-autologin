@@ -1,18 +1,18 @@
 {
-  "versionCode": 5,
-  "versionName": "1.2.2",
-  "apkFileName": "BduJwxt-1.2.2.apk",
-  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
+  "versionCode": 6,
+  "versionName": "1.2.3",
+  "apkFileName": "BduJwxt-1.2.3.apk",
+  "apkUrl": "https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.3.apk",
   "apkMirrors": [
-    "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk",
-    "https://fastly.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk",
-    "https://gh-proxy.com/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
-    "https://ghproxy.net/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.2.apk",
-    "https://testingcf.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.2.apk"
+    "https://cdn.jsdmirror.com/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.3.apk",
+    "https://fastly.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.3.apk",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.3.apk",
+    "https://ghproxy.net/https://raw.githubusercontent.com/JohnTan-vibe/bdu-jwxt-autologin/updates/BduJwxt-1.2.3.apk",
+    "https://testingcf.jsdelivr.net/gh/JohnTan-vibe/bdu-jwxt-autologin@updates/BduJwxt-1.2.3.apk"
   ],
-  "sha256": "d48926db92dc87d6c783df1202b438677ab358e18182231c53d7b96bbbbc7e96",
-  "sizeBytes": 16748355,
-  "changelog": "- 应用内更新接入国内免代理直连镜像源（gh-proxy、ghproxy.net、jsdmirror、jsDelivr）与自动 503/超时容灾切换\n- 设置页与下载进度条实时显示当前使用的更新源，全程强制 HTTPS 白名单、PK 文件头与 SHA-256 完整性校验\n- 完整保留 v1.2.1 的 WebVPN 自动进入「新教务系统-师生端」默认迁移及 Wengine 卡片点击加固\n- 同步支持同签名原地覆盖升级，保留全部 Cookie 与本地配置",
-  "publishedAt": "2026-12-28T15:51:53Z",
-  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.2"
+  "sha256": "025ea356e981483e5f68e5081880476a7e51d07d01c9c4cdcd71138176775123",
+  "sizeBytes": 16829884,
+  "changelog": "- 更新检查升级为全源并发竞速：GitHub 本源与所有国内镜像同台竞速，带 CDN 缓存防旧保护，毫秒级选出最快可用源\n- 下载安装包前并发发送 4 字节 Range 探测，按实测延迟从快到慢自动路由（失败仍自动顺延次快源）\n- 设置页、更新弹窗与下载进度条实时显示命中源名称及延迟（ms）\n- 完整保留 WebVPN 自动进入修复与同签名原地覆盖升级（保留全部 Cookie 与本地配置）",
+  "publishedAt": "2026-12-28T16:40:05Z",
+  "releaseUrl": "https://github.com/JohnTan-vibe/bdu-jwxt-autologin/releases/tag/v1.2.3"
 }
